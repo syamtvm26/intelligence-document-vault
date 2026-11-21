@@ -75,6 +75,7 @@ keys are always rejected on admin routes.
 | GET/POST | `/api/v1/admin/llm-providers` | admin | List / add provider (API key write-only) |
 | GET/PATCH/DELETE | `/api/v1/admin/llm-providers/{id}` | admin | Read / update / delete |
 | POST | `/api/v1/admin/llm-providers/{id}/test` | admin | Test connection, list models |
+| POST | `/api/v1/admin/llm-providers/discover-models` | admin | Models a provider offers for given credentials (nothing saved) |
 
 ## Examples
 
@@ -94,6 +95,10 @@ curl -b jar -X POST localhost:8000/api/v1/admin/llm-providers -H "X-CSRF-Token: 
   -d '{"name":"Main","provider_type":"anthropic","model":"<model id>","api_key":"<key>","is_default":true}'
 curl -b jar -X POST localhost:8000/api/v1/admin/llm-providers/<id>/test -H "X-CSRF-Token: TOKEN"
 ```
+
+To find valid model IDs, call `discover-models` with `provider_type` and `api_key` (or
+`provider_id` to reuse a saved key). It returns the chat-capable models the provider reports plus
+offline `suggested` IDs. In the dashboard this is the **Fetch available models** button.
 
 Provider types: `anthropic`, `openai`, `gemini`, `ollama`, `openai_compatible` (any server that
 speaks the OpenAI API, e.g. vLLM, LM Studio, Azure-compatible gateways; `base_url` required).

@@ -5,6 +5,8 @@ from fastapi import APIRouter, Request, status
 from app.api.deps import AdminDep, DbDep, StateDep, admin_actor
 from app.api.envelope import ok
 from app.api.schemas import (
+    DiscoverModelsRequest,
+    DiscoverModelsResult,
     Envelope,
     LLMProviderCreate,
     LLMProviderOut,
@@ -42,6 +44,13 @@ async def create_provider(body: LLMProviderCreate, request: Request, admin: Admi
                           state: StateDep, db: DbDep) -> dict:
     provider = await _svc(db, state).create(admin_actor(request, admin), **body.model_dump())
     return ok(serialize(provider))
+
+
+@router.post("/discover-models", response_model=Envelope[DiscoverModelsResult],
+             summary="List models a provider offers for the given credentials (nothing is saved)")
+async def discover_models(body: DiscoverModelsRequest, admin: AdminDep, state: StateDep,
+                          db: DbDep) -> dict:
+    return ok(await _svc(db, state).discover_models(**body.model_dump()))
 
 
 @router.get("/{provider_id}", response_model=Envelope[LLMProviderOut])

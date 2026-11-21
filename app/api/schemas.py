@@ -167,6 +167,23 @@ class LLMProviderOut(BaseModel):
     created_at: datetime
 
 
+class DiscoverModelsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider_type: LLMProviderType
+    base_url: str | None = Field(default=None, max_length=500)
+    api_key: str | None = Field(default=None, max_length=1000,
+                                description="Used once for the lookup, never stored")
+    provider_id: str | None = Field(default=None,
+                                    description="Use this saved provider's key if api_key is empty")
+
+
+class DiscoverModelsResult(BaseModel):
+    live: bool = Field(description="True if the list came from the provider")
+    models: list[str] = Field(description="Chat-capable models the provider reported")
+    suggested: list[str] = Field(description="Offline suggestions; may be out of date")
+    detail: str
+
+
 class ProviderTestResult(BaseModel):
     ok: bool
     latency_ms: int

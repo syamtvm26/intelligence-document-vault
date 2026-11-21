@@ -20,6 +20,25 @@ DEFAULT_BASE_URLS: dict[LLMProviderType, str | None] = {
     LLMProviderType.OPENAI_COMPATIBLE: None,  # must be supplied
 }
 
+# Offline hints shown before a live lookup. Provider catalogs change often, so the
+# "Fetch available models" action (which calls the provider with your key) is authoritative.
+SUGGESTED_MODELS: dict[LLMProviderType, list[str]] = {
+    LLMProviderType.ANTHROPIC: ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+    LLMProviderType.OPENAI: ["gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini"],
+    LLMProviderType.GEMINI: ["gemini-2.5-pro", "gemini-2.5-flash"],
+    LLMProviderType.OLLAMA: ["llama3.1", "qwen2.5", "mistral"],
+    LLMProviderType.OPENAI_COMPATIBLE: [],
+}
+
+# Model families that cannot do chat/JSON completion; hidden from suggestions.
+_NON_CHAT_MARKERS = ("embed", "tts", "whisper", "dall-e", "moderation", "transcribe", "audio",
+                     "realtime", "image", "davinci", "babbage", "aqa", "imagen", "veo")
+
+
+def chat_models_only(models: list[str]) -> list[str]:
+    return sorted({m for m in models if m and not any(x in m.lower() for x in _NON_CHAT_MARKERS)})
+
+
 REQUIRES_API_KEY: frozenset[LLMProviderType] = frozenset({
     LLMProviderType.ANTHROPIC, LLMProviderType.OPENAI, LLMProviderType.GEMINI,
 })
@@ -67,10 +86,14 @@ class BaseHTTPAdapter:
             models = [m for m in self.parse_models(resp.json()) if m]
         except ValueError:
             return ProviderHealth(False, ms, "Provider returned an unexpected response")
-        if models and not any(self._matches(self.conn.model, m) for m in models):
+        chat = chat_models_only(models) or sorted(models)
+        if self.conn.model and models and not any(self._matches(self.conn.model, m)
+                                                  for m in models):
+            close = [m for m in chat if self.conn.model.lower().split("-")[0] in m.lower()][:5]
+            hint = ", ".join(close or chat[:5])
             return ProviderHealth(True, ms, f"Connected, but model '{self.conn.model}' was not "
-                                  "listed by the provider", models[:50])
-        return ProviderHealth(True, ms, "Connected", models[:50])
+                                  f"found. Try one of: {hint}", chat[:200])
+        return ProviderHealth(True, ms, "Connected", chat[:200])
 
     @staticmethod
     def _matches(wanted: str, listed: str) -> bool:

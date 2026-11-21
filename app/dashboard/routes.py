@@ -26,7 +26,7 @@ from app.infrastructure.db.repositories import (
     LLMProviderRepository,
     ProjectRepository,
 )
-from app.infrastructure.providers.llm.adapters import DEFAULT_BASE_URLS
+from app.infrastructure.providers.llm.adapters import DEFAULT_BASE_URLS, SUGGESTED_MODELS
 from app.services.admin_auth import SESSION_COOKIE, AdminAuthService, AdminSession
 from app.services.audit import Actor
 from app.services.llm_providers import LLMProviderService
@@ -277,7 +277,8 @@ async def providers_list(request: Request, db: DbDep,
 def _provider_form_ctx(s, provider=None, error=None, values=None) -> dict[str, Any]:
     return {"s": s, "provider": provider, "error": error, "values": values or {},
             "types": [t.value for t in LLMProviderType],
-            "default_urls": {k.value: v or "" for k, v in DEFAULT_BASE_URLS.items()}}
+            "default_urls": {k.value: v or "" for k, v in DEFAULT_BASE_URLS.items()},
+            "suggested_models": {k.value: v for k, v in SUGGESTED_MODELS.items()}}
 
 
 def _params_from_form(form) -> dict[str, Any]:
@@ -297,6 +298,24 @@ def _params_from_form(form) -> dict[str, Any]:
 async def provider_new(request: Request, s: AdminSession = Depends(dashboard_session)
                        ) -> HTMLResponse:
     return render(request, "providers/form.html", _provider_form_ctx(s))
+
+
+@router.post("/providers/models", response_class=HTMLResponse)
+async def provider_models(request: Request, state: StateDep, db: DbDep,
+                          s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    """HTMX: look up the models a provider offers for the key typed in the form."""
+    await check_csrf(request, s)
+    form = await request.form()
+    try:
+        result = await LLMProviderService(db, state.settings, state.keys,
+                                          transport=state.llm_transport).discover_models(
+            provider_type=str(form.get("provider_type", "")),
+            base_url=str(form.get("base_url") or "") or None,
+            api_key=str(form.get("api_key") or "") or None,
+            provider_id=str(form.get("provider_id") or "") or None)
+    except AppError as exc:
+        result = {"live": False, "models": [], "suggested": [], "detail": exc.message}
+    return render(request, "providers/_models.html", {"r": result})
 
 
 @router.post("/providers/new")

@@ -35,7 +35,9 @@ A failed indexing stage never invalidates a successful extraction.
 ## Choosing the LLM
 
 Admins add providers in **Dashboard → LLM providers**: type, model, base URL (optional), API key,
-temperature / max tokens / timeout, then **Test** (calls the provider's model-list endpoint and
+temperature / max tokens / timeout. The model field offers common suggestions per provider, and
+**Fetch available models** asks the provider (with the typed or saved key) for the exact model IDs
+the account can use, hiding embedding/audio/image models. Then **Test** (calls the provider's model-list endpoint and
 reports whether the model exists). One active provider is the platform default; a project can
 select a different one in its settings. `LLMProviderService.resolve_for_project()` returns the
 project's choice if active, else the default. Adapters are built from the stored row on each call,

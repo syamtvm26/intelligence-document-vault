@@ -74,7 +74,7 @@ async def test_connection_test_success_and_model_check(admin_client, state):
 
     state.llm_transport = mock_transport(payload={"data": [{"id": "other"}]})
     res = (await admin_client.post(f"{BASE}/{pid}/test")).json()["data"]
-    assert res["ok"] and "not listed" in res["detail"]
+    assert res["ok"] and "not found" in res["detail"]
 
 
 async def test_connection_test_failures(admin_client, state):

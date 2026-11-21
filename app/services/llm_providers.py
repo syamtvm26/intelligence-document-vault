@@ -20,6 +20,7 @@ from app.infrastructure.db.repositories import LLMProviderRepository
 from app.infrastructure.providers.llm.adapters import (
     DEFAULT_BASE_URLS,
     REQUIRES_API_KEY,
+    SUGGESTED_MODELS,
     ProviderConnection,
     build_adapter,
 )
@@ -162,6 +163,41 @@ class LLMProviderService:
         await audit.record(self.s, actor, "llm_provider.tested", target=provider.id,
                            details={"ok": result.ok})
         return result
+
+    async def discover_models(self, *, provider_type: str, base_url: str | None = None,
+                              api_key: str | None = None,
+                              provider_id: str | None = None) -> dict[str, Any]:
+        """List models the provider offers for these credentials, without saving anything.
+
+        Falls back to the stored key when editing a saved provider and no new key is typed.
+        Always returns the offline suggestions too, so the form has something to offer.
+        """
+        try:
+            ptype = LLMProviderType(provider_type)
+        except ValueError as exc:
+            raise AppError("Unknown provider type", code="VALIDATION_ERROR",
+                           status_code=422) from exc
+        suggested = list(SUGGESTED_MODELS[ptype])
+        base_url = _validate_base_url(base_url)
+        if not api_key and provider_id:
+            api_key = self.decrypt_key(await self.get(provider_id))
+        if ptype == LLMProviderType.OPENAI_COMPATIBLE and not base_url:
+            return {"live": False, "models": [], "suggested": suggested,
+                    "detail": "Enter the base URL to look up models."}
+        if ptype in REQUIRES_API_KEY and not api_key:
+            return {"live": False, "models": [], "suggested": suggested,
+                    "detail": "Enter the API key to load the models your account can use. "
+                              "Showing common suggestions for now."}
+        conn = ProviderConnection(provider_type=ptype, model="", api_key=api_key, params={},
+                                  base_url=base_url or DEFAULT_BASE_URLS[ptype],
+                                  timeout=self.settings.llm_test_timeout_seconds)
+        result = await build_adapter(conn, transport=self.transport).health_check()
+        if not result.ok:
+            return {"live": False, "models": [], "suggested": suggested,
+                    "detail": f"{result.detail}. Showing common suggestions instead."}
+        models = result.models or []
+        return {"live": True, "models": models, "suggested": suggested,
+                "detail": f"Found {len(models)} models for this account."}
 
     async def resolve_for_project(self, project_settings: dict[str, Any]) -> LLMProviderConfig | None:
         """Project override first, else platform default. Used by Phase 3 agents."""

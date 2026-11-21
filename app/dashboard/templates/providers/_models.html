@@ -1,0 +1,8 @@
+{% set items = r.models if r.live else r.suggested %}
+<div class="small {{ 'text-success' if r.live else 'text-secondary' }} mb-1">{{ r.detail }}</div>
+{% if items %}
+<div class="model-chips">
+  {% for m in items %}<button type="button" class="btn btn-sm btn-outline-secondary me-1 mb-1" data-model="{{ m }}">{{ m }}</button>{% endfor %}
+</div>
+{% endif %}
+<datalist id="model-options" hx-swap-oob="true">{% for m in items %}<option value="{{ m }}">{% endfor %}</datalist>

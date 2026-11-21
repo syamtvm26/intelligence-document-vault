@@ -6,3 +6,4 @@ body { background: #f6f7f9; }
 .status-revoked, .key-revoked { background: #6c757d; }
 .htmx-indicator { display: none; }
 .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: inline-block; }
+.model-chips { max-height: 160px; overflow-y: auto; }
