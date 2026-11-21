@@ -7,3 +7,10 @@ body { background: #f6f7f9; }
 .htmx-indicator { display: none; }
 .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: inline-block; }
 .model-chips { max-height: 160px; overflow-y: auto; }
+.verdict { border-left: 6px solid #6c757d; }
+.verdict-readable { border-left-color: #198754; }
+.verdict-partially_readable, .verdict-ocr_required { border-left-color: #fd7e14; }
+.verdict-unreadable, .verdict-invalid, .verdict-failed { border-left-color: #dc3545; }
+.read-readable { background: #198754; } .read-partially_readable, .read-ocr_required { background: #fd7e14; }
+.read-unreadable, .read-invalid { background: #dc3545; } .read-none { background: #6c757d; }
+.text-preview { white-space: pre-wrap; max-height: 320px; overflow-y: auto; font-size: .85rem; margin: 0; }

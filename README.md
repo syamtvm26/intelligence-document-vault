@@ -5,8 +5,9 @@ applications upload PDFs with a project API key; Document Vault validates them, 
 (with OCR), classifies the document, extracts structured fields with an admin-selected LLM,
 and optionally stores and indexes the results.
 
-**Status: Phase 1 of 7 complete** (foundation: config, database, admin auth, projects,
-API keys, LLM provider settings, admin dashboard, Docker). See
+**Status: Phases 1–2 of 7 complete.** Foundation (config, database, admin auth, projects,
+API keys, LLM provider settings, dashboard, Docker) plus PDF upload, validation, text extraction,
+OCR, readability results, background processing and an admin **test console**. See
 [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
 
 ## Stack
@@ -31,11 +32,15 @@ Open:
 - Health: http://localhost:8000/health and `/health/ready`
 
 Then in the dashboard: add an LLM provider (LLM providers → Add provider → Test), create a
-project, and copy its API key (shown once).
+project, and copy its API key (shown once). Try a PDF in **Test console**, or via the API:
 
 ```bash
 curl -H "X-API-Key: dv_test_..." http://localhost:8000/api/v1/me
+curl -H "X-API-Key: dv_test_..." -F file=@bill.pdf http://localhost:8000/api/v1/documents/upload
 ```
+
+Local development without Docker needs Tesseract for OCR (`brew install tesseract` on macOS,
+`apt install tesseract-ocr` on Debian/Ubuntu). Without it, scanned pages report `OCR_REQUIRED`.
 
 ## Local development (without Docker)
 

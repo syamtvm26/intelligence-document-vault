@@ -61,16 +61,39 @@ strings (`adm_`, `prj_`, `key_`, `llm_`). JSON columns are `JSONB` on Postgres.
 `project_id` FK, `period` (`YYYY-MM`, unique per project), `api_calls`, `uploads`, `pages`,
 `llm_tokens`.
 
+## Phase 2 tables
+
+### documents
+`id` (`doc_…`), `project_id` FK (cascade), `folder_id` (Phase 4), `source` (`api`/`console`),
+`original_filename`, `content_type`, `size_bytes`, `sha256`, `idempotency_key` (unique per
+project), `status` (`received`/`processing`/`completed`/`failed`), `page_count`, `is_valid`,
+`readability`, `validation_code`, `validation` jsonb (checks, warnings, readability verdict),
+`ocr_used`, `quality_score`, `text_chars`, `document_type` + `classification_confidence`
+(Phase 3), `extraction_mode`, `extract_fields` jsonb, `options` jsonb (effective settings snapshot),
+`original_storage_key`, `text_storage_key`, `error_code`, `error_message`, `processing_ms`,
+`completed_at`, `retention_until`, timestamps. Index on (`project_id`, `created_at`).
+
+### document_pages
+`document_id` FK (cascade), `page_no` (unique per document), `method`
+(`text_layer`/`ocr`/`none`), `has_text_layer`, `is_blank`, `text_chars`, `ocr_confidence`,
+`quality_score`, `readable`, `note`. Page text itself is not stored here.
+
+### processing_jobs
+`document_id` FK (cascade), `stage`, `status`, `attempts`, `error_code`, `started_at`,
+`duration_ms`, `details` jsonb.
+
 ## Relationships
 
 ```
 projects 1─* api_keys
 projects 1─* usage_counters
+projects 1─* documents 1─* document_pages
+                       1─* processing_jobs
 projects *─1 llm_providers   (via settings.llm_provider_id; delete blocked while referenced)
 audit_logs ─ references actors/projects by id (no FK, append-only history)
 ```
 
 ## Planned (later phases)
 
-`documents`, `document_pages`, `processing_jobs` (Phase 2) · `extraction_schemas`, `extractions`
+`extraction_schemas`, `extractions`
 (Phase 3) · `folders` (Phase 4) · `vector_chunks` (Phase 5).

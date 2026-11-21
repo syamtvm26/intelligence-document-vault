@@ -52,3 +52,32 @@ async def test_key_for_one_project_is_not_accepted_with_altered_prefix(admin_cli
     ka, kb = a["credentials"]["api_key"], b["credentials"]["api_key"]
     forged = "_".join(kb.split("_")[:3] + [ka.split("_", 3)[3]])  # B's prefix + A's secret
     assert (await client.get("/api/v1/me", headers={"X-API-Key": forged})).status_code == 401
+
+
+# ---------- documents (Phase 2) ----------
+from tests.conftest import upload  # noqa: E402
+from tests.fixtures import pdfs  # noqa: E402
+
+
+async def test_documents_are_invisible_to_other_projects(admin_client, client):
+    a = (await create_project(admin_client, "Tenant A"))["credentials"]["api_key"]
+    b = (await create_project(admin_client, "Tenant B"))["credentials"]["api_key"]
+    doc_id = (await upload(client, a, pdfs.text_pdf(1))).json()["data"]["document_id"]
+    for method, path in [("GET", f"/api/v1/documents/{doc_id}"),
+                         ("GET", f"/api/v1/documents/{doc_id}/status"),
+                         ("DELETE", f"/api/v1/documents/{doc_id}")]:
+        r = await client.request(method, path, headers={"X-API-Key": b})
+        assert r.status_code == 404, (method, path)
+    listing = (await client.get("/api/v1/documents", headers={"X-API-Key": b})).json()["data"]
+    assert listing["items"] == []
+    assert (await client.get(f"/api/v1/documents/{doc_id}",
+                             headers={"X-API-Key": a})).status_code == 200
+
+
+async def test_idempotency_keys_are_per_project(admin_client, client):
+    a = (await create_project(admin_client, "Tenant A"))["credentials"]["api_key"]
+    b = (await create_project(admin_client, "Tenant B"))["credentials"]["api_key"]
+    h = {"Idempotency-Key": "same-key"}
+    da = (await upload(client, a, pdfs.text_pdf(1), headers=h)).json()["data"]["document_id"]
+    db_ = (await upload(client, b, pdfs.text_pdf(1), headers=h)).json()["data"]["document_id"]
+    assert da != db_

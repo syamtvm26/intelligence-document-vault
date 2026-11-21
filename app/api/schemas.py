@@ -215,3 +215,80 @@ class AuditLogOut(BaseModel):
 
 
 __all__ = ["EmailStr"]
+
+
+# ---------- documents ----------
+class CheckOut(BaseModel):
+    name: str
+    passed: bool
+    detail: str
+
+
+class ValidationOut(BaseModel):
+    is_valid: bool | None
+    is_readable: bool
+    readability: str | None = Field(description="readable, partially_readable, ocr_required, "
+                                                "unreadable or invalid")
+    code: str | None = Field(description="OK or a validation code such as PASSWORD_PROTECTED_PDF")
+    message: str | None
+    ocr_used: bool
+    page_count: int | None
+    quality_score: float | None
+    text_chars: int | None
+    checks: list[CheckOut]
+    warnings: list[str]
+
+
+class PageOut(BaseModel):
+    page: int
+    method: str = Field(description="text_layer, ocr or none")
+    has_text_layer: bool
+    is_blank: bool
+    text_chars: int
+    ocr_confidence: float | None
+    quality_score: float
+    readable: bool
+    note: str | None
+
+
+class StageOut(BaseModel):
+    stage: str
+    status: str
+    duration_ms: int | None
+    error_code: str | None
+
+
+class DocumentOut(BaseModel):
+    success: bool
+    document_id: str
+    filename: str
+    size_bytes: int
+    sha256: str
+    source: str
+    processing_status: str = Field(description="received, processing, completed or failed")
+    validation: ValidationOut
+    pages: list[PageOut]
+    classification: dict[str, Any] | None = Field(description="Added in Phase 3")
+    extracted_data: dict[str, Any] | None = Field(description="Added in Phase 3")
+    extraction_mode: str | None
+    extract_fields: list[str]
+    stored: dict[str, bool]
+    stages: list[StageOut]
+    error: ErrorBody | None
+    processing_ms: int | None
+    created_at: str | None
+    completed_at: str | None
+    retention_until: str | None
+
+
+class DocumentStatusOut(BaseModel):
+    document_id: str
+    filename: str
+    processing_status: str
+    is_valid: bool | None
+    readability: str | None
+    validation_code: str | None
+    page_count: int | None
+    error_code: str | None
+    created_at: str | None
+    completed_at: str | None

@@ -15,6 +15,9 @@ x-app: &app
     DV_S3_ACCESS_KEY: ${MINIO_ROOT_USER:-vaultminio}
     DV_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-change-me-minio-secret}
     DV_QDRANT_URL: http://qdrant:6333
+    DV_STORAGE_PATH: /data/storage
+  volumes:
+    - docstore:/data/storage            # shared by api and worker (processing files)
   restart: unless-stopped
   extra_hosts:
     - "host.docker.internal:host-gateway"   # lets the app reach an Ollama server on the host
@@ -89,6 +92,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  docstore:
   pgdata:
   redisdata:
   miniodata:

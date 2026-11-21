@@ -14,8 +14,10 @@ from app.core.kv import MemoryKV
 from app.infrastructure.crypto.keys import LocalKeyProvider
 from app.infrastructure.db.base import Base
 from app.infrastructure.db.session import build_engine, build_sessionmaker
+from app.infrastructure.storage.local import LocalObjectStorage
 from app.main import create_app
 from app.services.admin_auth import AdminAuthService, SessionManager
+from app.services.queue import InlineQueue
 
 ADMIN_EMAIL = "admin@example.com"
 ADMIN_PASSWORD = "Sup3rSecretPassw0rd"
@@ -40,8 +42,20 @@ def settings() -> Settings:
     return make_settings()
 
 
+class FakeOCR:
+    """Deterministic OCR stand-in so tests do not depend on Tesseract."""
+
+    def __init__(self, text: str = "Customer name Jane Example account number 4410 amount due "
+                 "125.50 due date November 20 2026 electricity bill", conf: float = 0.93):
+        self.text, self.conf, self.calls = text, conf, 0
+
+    def ocr_image(self, image, languages, timeout):
+        self.calls += 1
+        return self.text, self.conf
+
+
 @pytest.fixture
-async def state(settings: Settings) -> AsyncIterator[AppState]:
+async def state(settings: Settings, tmp_path) -> AsyncIterator[AppState]:
     engine = build_engine(settings.database_url)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
@@ -49,8 +63,11 @@ async def state(settings: Settings) -> AsyncIterator[AppState]:
     kv = MemoryKV()
     st = AppState(settings=settings, engine=engine, sessionmaker=build_sessionmaker(engine),
                   kv=kv, keys=LocalKeyProvider(settings.master_key_bytes),
-                  sessions=SessionManager(kv, settings))
+                  sessions=SessionManager(kv, settings),
+                  storage=LocalObjectStorage(str(tmp_path / "storage")), ocr=FakeOCR())
+    st.queue = InlineQueue(lambda doc_id: st.processing().run(doc_id))
     yield st
+    await st.queue.drain()
     await engine.dispose()
 
 
@@ -91,3 +108,9 @@ async def create_project(admin_client: httpx.AsyncClient, name: str = "Acme HR",
     r = await admin_client.post("/api/v1/admin/projects", json={"name": name, **extra})
     assert r.status_code == 201, r.text
     return r.json()["data"]
+
+
+async def upload(client, key: str, data: bytes, filename: str = "doc.pdf", **form):
+    files = {"file": (filename, data, form.pop("content_type", "application/pdf"))}
+    headers = {"X-API-Key": key, **form.pop("headers", {})}
+    return await client.post("/api/v1/documents/upload", files=files, data=form, headers=headers)

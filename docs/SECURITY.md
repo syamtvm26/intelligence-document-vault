@@ -54,8 +54,17 @@ Losing the master key means stored provider keys and HMAC secrets must be re-ent
 ## Abuse controls
 
 - Per-key API rate limit, per-IP login rate limit (fixed window in Redis).
-- Upload size/page limits (enforced from Phase 2) at app and proxy.
-- PDFs will be parsed in the worker with time and memory limits (Phase 2).
+- Upload size is enforced while streaming (413 as soon as the limit is passed) and page limits
+  at validation. Also limit body size at the reverse proxy.
+- PDFs are parsed in a thread with timeouts (validation, per-page OCR, overall budget); large
+  files run in the worker container. Active content (JavaScript, launch actions, embedded files)
+  is detected and reported, never executed; only text is extracted.
+- Filename and MIME type are treated as hints; the `%PDF-` signature and the parser decide.
+- Uploaded files are written with `0600` permissions under a per-project path, encrypted with
+  AES-256-GCM (`encrypt_at_rest`, default on), and deleted after processing unless the project
+  keeps originals. Extracted text is stored only when `store_text` is on (encrypted).
+- The test console runs as the chosen project with admin-only overrides for that run; its text
+  preview is rendered once and not stored.
 
 ## LLM safety (Phase 3 design)
 

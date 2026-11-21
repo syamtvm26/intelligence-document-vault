@@ -47,3 +47,9 @@ document.addEventListener("click", (e) => {
   const input = document.getElementById("model");
   if (input) { input.value = chip.dataset.model; input.focus(); }
 });
+
+// Show progress on long-running form submits (test console).
+document.addEventListener("submit", (e) => {
+  const btn = e.target.querySelector("button[data-busy]");
+  if (btn && !e.defaultPrevented) { btn.disabled = true; btn.textContent = btn.dataset.busy; }
+});

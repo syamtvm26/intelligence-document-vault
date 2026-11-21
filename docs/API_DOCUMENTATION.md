@@ -103,7 +103,72 @@ offline `suggested` IDs. In the dashboard this is the **Fetch available models**
 Provider types: `anthropic`, `openai`, `gemini`, `ollama`, `openai_compatible` (any server that
 speaks the OpenAI API, e.g. vLLM, LM Studio, Azure-compatible gateways; `base_url` required).
 
-## Coming in later phases
+## Documents (Phase 2)
 
-Documents (`/documents/upload`, status, extraction), folders, and search endpoints as listed in
-the project specification, all scoped to the calling project.
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/v1/documents/upload` | Upload a PDF (multipart) |
+| GET | `/api/v1/documents` | List the project's documents (`?status=&limit=&cursor=`) |
+| GET | `/api/v1/documents/{id}` | Full result: validation, checks, pages, stages |
+| GET | `/api/v1/documents/{id}/status` | Lightweight status for polling |
+| DELETE | `/api/v1/documents/{id}` | Delete the document, pages and stored files |
+
+All require `X-API-Key`. A document of another project returns 404.
+
+### Upload form fields
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `file` | yes | The PDF. Size limit = project `max_file_mb` (and `DV_MAX_UPLOAD_MB`) → 413 |
+| `extraction_mode` | no | `standard`, `custom`, `both` (default: project). `custom` needs `extract_fields` |
+| `extract_fields` | no | JSON array or comma list, e.g. `["account number","due date"]` (used in Phase 3) |
+| `options` | no | JSON object of overrides the project allows, e.g. `{"enable_ocr": false}`; others → 403 `OVERRIDE_NOT_ALLOWED` |
+| `processing` | no | `auto` (default: sync up to `DV_SYNC_MAX_MB`), `sync`, `async` |
+| header `Idempotency-Key` | no | Repeat uploads with the same key return the original document (200) |
+
+Responses: **201** processed now, **202** queued (poll `/status`), **200** idempotent replay.
+
+```bash
+curl -H "X-API-Key: $KEY" -H "Idempotency-Key: inv-2026-11-0042" \
+  -F file=@bill.pdf -F extraction_mode=both -F 'extract_fields=["account number"]' \
+  http://localhost:8000/api/v1/documents/upload
+```
+
+### Result shape (abridged)
+
+```json
+{
+  "success": true,
+  "data": {
+    "document_id": "doc_01m8…",
+    "processing_status": "completed",
+    "validation": {
+      "is_valid": true, "is_readable": true, "readability": "readable", "code": "OK",
+      "ocr_used": true, "page_count": 2, "quality_score": 0.92,
+      "checks": [{"name": "pdf_signature", "passed": true, "detail": "%PDF- header found"}],
+      "warnings": []
+    },
+    "pages": [{"page": 1, "method": "text_layer", "text_chars": 264, "readable": true},
+              {"page": 2, "method": "ocr", "ocr_confidence": 0.96, "readable": true}],
+    "classification": null,
+    "extracted_data": null,
+    "stored": {"original": false, "text": false},
+    "stages": [{"stage": "validation", "status": "passed", "duration_ms": 4},
+               {"stage": "text_extraction", "status": "passed", "duration_ms": 1155}]
+  }
+}
+```
+
+`processing_status` is about the pipeline (`received`, `processing`, `completed`, `failed`);
+`validation.readability` is about the file:
+
+| readability | code | Meaning |
+| --- | --- | --- |
+| `readable` | `OK` | All content pages readable (text layer or OCR) |
+| `partially_readable` | `OK` | Some content pages readable; see `pages[].note` |
+| `ocr_required` | `OCR_REQUIRED` | Scanned, but OCR is disabled or unavailable. Valid, not an error |
+| `unreadable` | `UNREADABLE_DOCUMENT` / `EMPTY_DOCUMENT` | No readable text, or all pages blank |
+| `invalid` | `INVALID_PDF`, `CORRUPTED_PDF`, `PASSWORD_PROTECTED_PDF`, `PAGE_LIMIT_EXCEEDED`, `EMPTY_DOCUMENT`, `FILE_SIZE_EXCEEDED` | Failed validation |
+
+`classification` and `extracted_data` are filled from Phase 3. Folders and search endpoints
+arrive in Phases 4–5.

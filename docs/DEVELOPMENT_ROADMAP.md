@@ -3,8 +3,8 @@
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1 | Repository, FastAPI foundation, configuration, database + migrations, admin auth, projects, API keys (rotation, revocation, HMAC), LLM provider settings, admin dashboard, Docker | **Done** (2026-11-21) |
-| 2 | Admin **test console** (upload a PDF, watch each pipeline stage), PDF upload, validation, text extraction, OCR, readability results, async jobs | Next |
-| 3 | Classification, schema registry/discovery, dynamic extraction, validation | Planned |
+| 2 | Admin test console, PDF upload, validation, text extraction, OCR, readability results, async jobs | **Done** (2026-11-21) |
+| 3 | Classification, schema registry/discovery, dynamic extraction, validation | Next |
 | 4 | Storage settings, encryption of files, folders, retention and deletion | Planned |
 | 5 | Vector indexing (Qdrant), semantic search, authenticated retrieval | Planned |
 | 6 | Full dashboard: documents, schemas, analytics, audit, monitoring | Planned |
@@ -16,6 +16,17 @@
 - 87 automated tests (unit + API integration + isolation + HMAC + dashboard), passing on SQLite
   and PostgreSQL 16; 92% line coverage.
 - Docker image builds and runs (`migrate`, `api`, `worker`, CLI) against Postgres and Redis.
+
+## Phase 2 summary
+
+- Upload/list/get/status/delete endpoints with sync (≤ 5 MB) and async (ARQ worker) processing,
+  idempotency keys, permitted overrides.
+- Validation codes for invalid, corrupted, password-protected, empty, oversized and page-limit
+  PDFs; active-content warnings.
+- Per-page text-layer vs OCR (Tesseract) with quality scoring and blank-page detection.
+- Admin test console with stage timeline, checks, page table and text preview.
+- 125 tests passing on SQLite and PostgreSQL (91% coverage); end-to-end check with real Redis,
+  ARQ worker and Tesseract.
 
 ## Open decisions
 

@@ -1,0 +1,63 @@
+{% extends "base.html" %}{% block title %}Console result{% endblock %}
+{% block content %}
+{% set v = doc.validation %}
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+  <div><h1 class="h3 mb-0">{{ doc.filename }}</h1>
+    <span class="text-secondary small">{{ project.name }} · <code>{{ doc.document_id }}</code> · {{ (doc.size_bytes / 1048576) | round(2) }} MB · {{ doc.processing_ms }} ms</span></div>
+  <a class="btn btn-outline-primary" href="/admin/console"><i class="bi bi-arrow-repeat"></i> Test another PDF</a>
+</div>
+
+<div class="card mb-4 verdict verdict-{{ v.readability or 'failed' }}"><div class="card-body">
+  <div class="fs-5 fw-semibold">
+    {% if doc.processing_status == "failed" %}Processing failed: {{ doc.error.message }}
+    {% elif v.readability == "readable" %}<i class="bi bi-check-circle"></i> Readable
+    {% elif v.readability == "partially_readable" %}<i class="bi bi-exclamation-circle"></i> Partially readable
+    {% elif v.readability == "ocr_required" %}<i class="bi bi-eye-slash"></i> OCR required
+    {% elif v.readability == "unreadable" %}<i class="bi bi-x-circle"></i> Unreadable
+    {% else %}<i class="bi bi-x-octagon"></i> Invalid PDF{% endif %}
+  </div>
+  <div>{{ v.message }} <code class="ms-1">{{ v.code }}</code></div>
+  {% for w in v.warnings %}<div class="small text-warning-emphasis mt-1"><i class="bi bi-exclamation-triangle"></i> {{ w }}</div>{% endfor %}
+</div></div>
+
+<h2 class="h5">Stages</h2>
+<div class="list-group mb-4">
+  <div class="list-group-item"><span class="badge bg-success me-2">done</span><strong>Upload</strong> <span class="text-secondary small ms-2">settings: OCR {{ "on" if effective.enable_ocr else "off" }}, keep original {{ "yes" if effective.store_original else "no" }}, keep text {{ "yes" if effective.store_text else "no" }}, encrypt {{ "yes" if effective.encrypt_at_rest else "no" }}</span></div>
+  {% for st in doc.stages %}
+  <div class="list-group-item"><span class="badge {{ 'bg-success' if st.status == 'passed' else 'bg-danger' }} me-2">{{ st.status }}</span><strong>{{ st.stage.replace("_", " ").capitalize() }}</strong>
+    <span class="text-secondary small ms-2">{{ st.duration_ms }} ms{% if st.error_code %} · {{ st.error_code }}{% endif %}</span></div>
+  {% endfor %}
+  <div class="list-group-item text-secondary"><span class="badge bg-secondary me-2">Phase 3</span>Classification and field extraction{% if doc.extract_fields %} (requested: {{ doc.extract_fields | join(", ") }}){% endif %}</div>
+  <div class="list-group-item"><span class="badge bg-info me-2">storage</span>Original PDF {{ "kept (encrypted)" if stored.original and effective.encrypt_at_rest else ("kept" if stored.original else "deleted after processing") }} · text {{ "kept" if stored.text else "not kept" }} · metadata and page diagnostics saved</div>
+</div>
+
+<div class="row g-4">
+<div class="col-lg-5">
+<h2 class="h5">Validation checks</h2>
+<table class="table table-sm align-middle"><tbody>
+  {% for c in v.checks %}<tr><td>{% if c.passed %}<i class="bi bi-check-lg text-success"></i>{% else %}<i class="bi bi-x-lg text-danger"></i>{% endif %}</td><td><code>{{ c.name }}</code></td><td class="small">{{ c.detail }}</td></tr>{% endfor %}
+</tbody></table>
+</div>
+<div class="col-lg-7">
+<h2 class="h5">Pages</h2>
+{% if doc.pages %}
+<div class="table-responsive"><table class="table table-sm align-middle">
+  <thead><tr><th>#</th><th>Method</th><th>Chars</th><th>OCR conf.</th><th>Quality</th><th>Result</th></tr></thead><tbody>
+  {% for p in doc.pages %}<tr><td>{{ p.page }}</td><td><code>{{ p.method }}</code></td><td>{{ p.text_chars }}</td>
+    <td>{{ ((p.ocr_confidence * 100) | round | int ~ "%") if p.ocr_confidence is not none else "" }}</td>
+    <td>{{ (p.quality_score * 100) | round | int }}%</td>
+    <td>{% if p.is_blank %}<span class="text-secondary">blank</span>{% elif p.readable %}<span class="text-success">readable</span>{% else %}<span class="text-danger">{{ p.note or "not readable" }}</span>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}<p class="text-secondary">No page analysis (the file failed validation).</p>{% endif %}
+</div>
+</div>
+
+{% if texts %}
+<h2 class="h5 mt-2">Extracted text preview <span class="text-secondary small fw-normal">(shown here only; not stored unless "keep text" is on)</span></h2>
+<div class="accordion" id="texts">
+  {% for n, t in texts.items() %}
+  <div class="accordion-item"><h3 class="accordion-header"><button class="accordion-button {{ '' if loop.first else 'collapsed' }}" type="button" data-bs-toggle="collapse" data-bs-target="#t{{ n }}">Page {{ n }}</button></h3>
+    <div id="t{{ n }}" class="accordion-collapse collapse {{ 'show' if loop.first else '' }}"><div class="accordion-body"><pre class="text-preview">{{ t or "(no text)" }}</pre></div></div></div>
+  {% endfor %}
+</div>{% endif %}
+{% endblock %}

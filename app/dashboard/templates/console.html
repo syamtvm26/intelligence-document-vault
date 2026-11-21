@@ -1,0 +1,56 @@
+{% extends "base.html" %}{% block title %}Test console{% endblock %}
+{% block content %}
+<h1 class="h3 mb-1">Test console</h1>
+<p class="text-secondary">Upload a PDF as one of your projects and see every pipeline stage, before integrating through the API. Runs use the project's settings; the switches below change this run only.</p>
+{% if not ocr_ready %}<div class="alert alert-warning">Tesseract OCR is not installed on this server, so scanned pages will report <code>OCR_REQUIRED</code>. The Docker image includes it.</div>{% endif %}
+<div class="row g-4">
+<div class="col-lg-6">
+<div class="card"><div class="card-body">
+<form method="post" action="/admin/console" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
+  <div class="mb-3"><label class="form-label">Project</label>
+    <select name="project_id" class="form-select" required>
+      {% for p in projects %}<option value="{{ p.id }}">{{ p.name }}</option>{% else %}<option value="">No active projects</option>{% endfor %}
+    </select></div>
+  <div class="mb-3"><label class="form-label">PDF file (max {{ max_mb }} MB)</label>
+    <input type="file" name="file" accept="application/pdf,.pdf" class="form-control" required></div>
+  <div class="row g-3 mb-3">
+    <div class="col-md-5"><label class="form-label">Extraction mode</label>
+      <select name="extraction_mode" class="form-select"><option value="">Project default</option><option>standard</option><option>custom</option><option>both</option></select></div>
+    <div class="col-md-7"><label class="form-label">Custom fields <span class="text-secondary small">(used in Phase 3)</span></label>
+      <input name="extract_fields" class="form-control" placeholder="e.g. account number, due date"></div>
+  </div>
+  <div class="mb-3">
+    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="enable_ocr" id="c-ocr" checked><label class="form-check-label" for="c-ocr">Run OCR on scanned pages</label></div>
+    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="store_original" id="c-orig"><label class="form-check-label" for="c-orig">Keep the original PDF</label></div>
+    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="store_text" id="c-text"><label class="form-check-label" for="c-text">Keep the extracted text</label></div>
+  </div>
+  <button class="btn btn-primary" data-busy="Processing…"><i class="bi bi-play-fill"></i> Run pipeline</button>
+</form>
+</div></div>
+</div>
+<div class="col-lg-6">
+<div class="card"><div class="card-body">
+  <h2 class="h6">Pipeline stages</h2>
+  <ol class="small mb-0">
+    <li>Upload and project settings <span class="badge bg-success">live</span></li>
+    <li>PDF validation <span class="badge bg-success">live</span></li>
+    <li>Text extraction and OCR <span class="badge bg-success">live</span></li>
+    <li>Readability verdict <span class="badge bg-success">live</span></li>
+    <li>Classification <span class="badge bg-secondary">Phase 3</span></li>
+    <li>Field extraction and validation <span class="badge bg-secondary">Phase 3</span></li>
+    <li>Storage, folders, retention <span class="badge bg-secondary">Phase 4</span></li>
+    <li>Vector indexing <span class="badge bg-secondary">Phase 5</span></li>
+  </ol>
+</div></div>
+{% if recent %}
+<div class="card mt-4"><div class="card-body">
+  <h2 class="h6">Recent console runs</h2>
+  <table class="table table-sm small mb-0"><thead><tr><th>File</th><th>Project</th><th>Result</th><th>Pages</th></tr></thead><tbody>
+  {% for d in recent %}<tr><td>{{ d.original_filename }}</td><td>{{ names.get(d.project_id, d.project_id) }}</td>
+    <td><span class="badge read-{{ d.readability or 'none' }}">{{ d.readability or d.status }}</span></td><td>{{ d.page_count or "" }}</td></tr>{% endfor %}
+  </tbody></table>
+</div></div>{% endif %}
+</div>
+</div>
+{% endblock %}

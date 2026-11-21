@@ -11,11 +11,13 @@ RUN uv venv /opt/venv && VIRTUAL_ENV=/opt/venv uv pip install .
 # ---------- runtime ----------
 FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH="/opt/venv/bin:$PATH"
-# Tesseract + Poppler are used for OCR from Phase 2; installed now so the image is stable.
+# Tesseract (with English data) is the OCR engine; PDF pages are rendered by pypdfium2.
+# Add more languages with e.g. tesseract-ocr-fra and set DV_OCR_LANGUAGES=eng+fra.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends tesseract-ocr poppler-utils curl \
+ && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng curl \
  && rm -rf /var/lib/apt/lists/* \
- && groupadd --system vault && useradd --system --gid vault --home /app vault
+ && groupadd --system vault && useradd --system --gid vault --home /app vault \
+ && mkdir -p /data/storage && chown -R vault:vault /data
 WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY --chown=vault:vault app ./app

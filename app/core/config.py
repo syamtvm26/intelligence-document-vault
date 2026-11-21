@@ -44,6 +44,15 @@ class Settings(BaseSettings):
     max_upload_mb: int = Field(default=25, ge=1, le=1024)
     max_pages: int = Field(default=200, ge=1, le=10000)
 
+    storage_path: str = "./var/storage"
+    sync_max_pages: int = Field(default=10, ge=1, le=1000)
+    sync_max_mb: int = Field(default=5, ge=1, le=1024)
+    ocr_languages: str = "eng"
+    ocr_dpi: int = Field(default=200, ge=72, le=600)
+    ocr_page_timeout_seconds: int = Field(default=60, ge=5, le=600)
+    pdf_parse_timeout_seconds: int = Field(default=60, ge=5, le=600)
+    min_text_chars_per_page: int = Field(default=30, ge=1, le=10000)
+
     s3_endpoint_url: str = "http://localhost:9000"
     s3_bucket: str = "document-vault"
     s3_access_key: str = Field(default="", repr=False)

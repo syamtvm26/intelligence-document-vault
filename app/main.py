@@ -14,7 +14,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.envelope import error_body
 from app.api.state import AppState
-from app.api.v1 import admin_auth, admin_llm, admin_projects, client, health
+from app.api.v1 import admin_auth, admin_llm, admin_projects, client, documents, health
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError, RateLimited
 from app.core.kv import build_kv
@@ -23,7 +23,10 @@ from app.core.middleware import RequestContextMiddleware
 from app.dashboard import routes as dashboard
 from app.infrastructure.crypto.keys import LocalKeyProvider
 from app.infrastructure.db.session import build_engine, build_sessionmaker
+from app.infrastructure.storage.local import LocalObjectStorage
 from app.services.admin_auth import SessionManager
+from app.services.queue import ArqQueue, InlineQueue
+from app.services.text_extraction import TesseractOCR, ocr_available
 
 log = logging.getLogger("app")
 
@@ -44,10 +47,17 @@ All responses use the envelope `{success, data | error, request_id}`.
 def build_state(settings: Settings) -> AppState:
     engine = build_engine(settings.database_url, echo=False)
     kv = build_kv(settings.redis_url)
-    return AppState(
+    state = AppState(
         settings=settings, engine=engine, sessionmaker=build_sessionmaker(engine), kv=kv,
         keys=LocalKeyProvider(settings.master_key_bytes), sessions=SessionManager(kv, settings),
+        storage=LocalObjectStorage(settings.storage_path),
+        ocr=TesseractOCR() if ocr_available() else None,
     )
+    if settings.redis_url.startswith("memory://"):
+        state.queue = InlineQueue(lambda doc_id: state.processing().run(doc_id))
+    else:
+        state.queue = ArqQueue(settings.redis_url)
+    return state
 
 
 def create_app(settings: Settings | None = None, state: AppState | None = None) -> FastAPI:
@@ -60,6 +70,8 @@ def create_app(settings: Settings | None = None, state: AppState | None = None) 
         log.info("startup", extra={"extra_fields": {"env": settings.env}})
         yield
         if state is None:
+            if app.state.dv.queue:
+                await app.state.dv.queue.close()
             await app.state.dv.kv.close()
             await app.state.dv.engine.dispose()
 
@@ -68,6 +80,7 @@ def create_app(settings: Settings | None = None, state: AppState | None = None) 
         docs_url="/docs", redoc_url="/redoc",
         openapi_tags=[
             {"name": "client", "description": "Endpoints for applications using a project API key"},
+            {"name": "documents", "description": "Upload, validate and track documents"},
             {"name": "admin: auth", "description": "Admin session login"},
             {"name": "admin: projects", "description": "Projects and API keys"},
             {"name": "admin: LLM providers", "description": "LLM connections chosen by admins"},
@@ -102,7 +115,7 @@ def create_app(settings: Settings | None = None, state: AppState | None = None) 
         return JSONResponse(error_body("INTERNAL_ERROR", "An unexpected error occurred"),
                             status_code=500)
 
-    for module in (health, client, admin_auth, admin_projects, admin_llm):
+    for module in (health, client, documents, admin_auth, admin_projects, admin_llm):
         app.include_router(module.router)
     app.include_router(dashboard.router)
     static_dir = Path(__file__).parent / "dashboard" / "static"

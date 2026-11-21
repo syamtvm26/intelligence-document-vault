@@ -21,6 +21,13 @@ validated at startup; missing secrets stop the app with a message naming the var
 | `DV_RATE_LIMIT_LOGIN_PER_MINUTE` | `10` | Per IP |
 | `DV_LOGIN_MAX_FAILURES` / `DV_LOGIN_LOCKOUT_MINUTES` | `5` / `15` | Account lockout |
 | `DV_MAX_UPLOAD_MB` / `DV_MAX_PAGES` | `25` / `200` | Platform ceilings (Phase 2) |
+| `DV_STORAGE_PATH` | `./var/storage` | Processing storage; a volume shared by api and worker (`/data/storage` in Docker) |
+| `DV_SYNC_MAX_MB` | `5` | `processing=auto` handles uploads up to this size in the request |
+| `DV_OCR_LANGUAGES` | `eng` | Tesseract languages, e.g. `eng+fra` (install `tesseract-ocr-fra`) |
+| `DV_OCR_DPI` | `200` | Page render resolution for OCR |
+| `DV_OCR_PAGE_TIMEOUT_SECONDS` | `60` | Per-page OCR timeout |
+| `DV_PDF_PARSE_TIMEOUT_SECONDS` | `60` | Validation timeout (also the base of the extraction budget) |
+| `DV_MIN_TEXT_CHARS_PER_PAGE` | `30` | Minimum text-layer characters before OCR is tried |
 | `DV_S3_ENDPOINT_URL`, `DV_S3_BUCKET`, `DV_S3_ACCESS_KEY`, `DV_S3_SECRET_KEY` | MinIO | Phase 2/4 |
 | `DV_QDRANT_URL` | `http://localhost:6333` | Phase 5 |
 | `DV_LLM_TEST_TIMEOUT_SECONDS` | `15` | Connection-test timeout |

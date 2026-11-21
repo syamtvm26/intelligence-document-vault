@@ -391,6 +391,85 @@ async def provider_test(provider_id: str, request: Request, state: StateDep, db:
     return render(request, "providers/_test_result.html", {"result": result})
 
 
+# ---------------- test console ----------------
+CONSOLE_OVERRIDES = ["enable_ocr", "store_original", "store_text"]
+
+
+@router.get("/console", response_class=HTMLResponse)
+async def console_page(request: Request, state: StateDep, db: DbDep,
+                       s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    from app.infrastructure.db.models import Document
+
+    projects = [p for p in await ProjectRepository(db).list(limit=500, cursor=None)
+                if p.status == ProjectStatus.ACTIVE]
+    recent = (await db.scalars(select(Document).where(Document.source == "console")
+                               .order_by(Document.id.desc()).limit(15))).all()
+    names = {p.id: p.name for p in projects}
+    return render(request, "console.html", {
+        "s": s, "projects": projects, "recent": recent, "names": names, "result": None,
+        "ocr_ready": state.ocr is not None, "error": None,
+        "max_mb": state.settings.max_upload_mb})
+
+
+@router.post("/console", response_class=HTMLResponse)
+async def console_run(request: Request, state: StateDep, db: DbDep,
+                      s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    from app.domain.enums import DocumentSource
+    from app.services.processing import DocumentService, parse_extract_fields
+    from app.services.projects import ProjectContext
+    from app.services.serializers import document_payload
+
+    form = await request.form()
+    await check_csrf(request, s)
+    upload = form.get("file")
+    project = await ProjectRepository(db).get(str(form.get("project_id") or ""))
+    error = None
+    if project is None or project.status != ProjectStatus.ACTIVE:
+        error = "Choose an active project"
+    elif upload is None or not hasattr(upload, "read"):
+        error = "Choose a PDF file"
+    if error:
+        return render(request, "console.html", {
+            "s": s, "projects": [], "recent": [], "names": {}, "result": None,
+            "ocr_ready": state.ocr is not None, "error": error,
+            "max_mb": state.settings.max_upload_mb}, 422)
+
+    ctx = ProjectContext(project_id=project.id, project_name=project.name, key_id="console",
+                         settings=ProjectSettings.model_validate(project.settings),
+                         allowed_overrides=list(project.allowed_overrides or []))
+    overrides = {k: form.get(k) == "on" for k in CONSOLE_OVERRIDES}
+    svc = DocumentService(db, state.settings, state.keys, state.storage)
+    try:
+        effective = svc.effective_settings(ctx, overrides, admin=True)
+        data = await upload.read(state.settings.max_upload_mb * 1048576 + 1)
+        doc, _ = await svc.create(
+            ctx, actor(request, s), data=data, filename=upload.filename or "document.pdf",
+            content_type=upload.content_type, effective=effective,
+            extraction_mode=str(form.get("extraction_mode") or "") or None,
+            extract_fields=parse_extract_fields(str(form.get("extract_fields") or "")),
+            idempotency_key=None, source=DocumentSource.CONSOLE)
+        await db.commit()
+    except AppError as exc:
+        await db.rollback()
+        return await _console_error(request, state, db, s, exc.message)
+    outcome = await state.processing().run(doc.id)
+    payload = await document_payload(svc, outcome.document)
+    texts = {p.page_no: p.text[:3000] for p in (outcome.readability.pages
+                                               if outcome.readability else [])}
+    return render(request, "console_result.html", {
+        "s": s, "project": project, "doc": payload, "texts": texts,
+        "effective": effective, "stored": outcome.stored})
+
+
+async def _console_error(request, state, db, s, message: str) -> HTMLResponse:
+    projects = [p for p in await ProjectRepository(db).list(limit=500, cursor=None)
+                if p.status == ProjectStatus.ACTIVE]
+    return render(request, "console.html", {
+        "s": s, "projects": projects, "recent": [], "names": {}, "result": None,
+        "ocr_ready": state.ocr is not None, "error": message,
+        "max_mb": state.settings.max_upload_mb}, 422)
+
+
 # ---------------- audit ----------------
 @router.get("/audit", response_class=HTMLResponse)
 async def audit_page(request: Request, db: DbDep,

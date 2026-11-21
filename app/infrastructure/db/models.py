@@ -116,3 +116,88 @@ class UsageCounter(Base):
     uploads: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     pages: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     llm_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+
+
+class Document(TimestampMixin, Base):
+    __tablename__ = "documents"
+    __table_args__ = (
+        Index("ix_documents_project_created", "project_id", "created_at"),
+        UniqueConstraint("project_id", "idempotency_key", name="uq_documents_project_idem"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("doc"))
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"),
+                                            nullable=False)
+    folder_id: Mapped[str | None] = mapped_column(String(40))          # Phase 4
+    source: Mapped[str] = mapped_column(String(16), default="api", nullable=False)
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str | None] = mapped_column(String(120))
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(100))
+    status: Mapped[str] = mapped_column(String(16), default="received", nullable=False)
+    page_count: Mapped[int | None] = mapped_column(Integer)
+    is_valid: Mapped[bool | None] = mapped_column(Boolean)
+    readability: Mapped[str | None] = mapped_column(String(24))
+    validation_code: Mapped[str | None] = mapped_column(String(40))
+    validation: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict, nullable=False)
+    ocr_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    quality_score: Mapped[float | None] = mapped_column()
+    text_chars: Mapped[int | None] = mapped_column(Integer)
+    document_type: Mapped[str | None] = mapped_column(String(80))      # Phase 3
+    classification_confidence: Mapped[float | None] = mapped_column()  # Phase 3
+    extraction_mode: Mapped[str | None] = mapped_column(String(16))
+    extract_fields: Mapped[list[str]] = mapped_column(JSONType, default=list, nullable=False)
+    options: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict, nullable=False)
+    original_storage_key: Mapped[str | None] = mapped_column(String(500))
+    text_storage_key: Mapped[str | None] = mapped_column(String(500))
+    error_code: Mapped[str | None] = mapped_column(String(40))
+    error_message: Mapped[str | None] = mapped_column(String(500))
+    processing_ms: Mapped[int | None] = mapped_column(Integer)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retention_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    pages: Mapped[list[DocumentPage]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", order_by="DocumentPage.page_no")
+    jobs: Mapped[list[ProcessingJob]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", order_by="ProcessingJob.id")
+
+
+class DocumentPage(Base):
+    __tablename__ = "document_pages"
+    __table_args__ = (UniqueConstraint("document_id", "page_no", name="uq_pages_doc_page"),)
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"),
+                                    primary_key=True, autoincrement=True)
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"),
+                                             nullable=False)
+    page_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    method: Mapped[str] = mapped_column(String(16), nullable=False)
+    has_text_layer: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_blank: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    text_chars: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ocr_confidence: Mapped[float | None] = mapped_column()
+    quality_score: Mapped[float] = mapped_column(default=0.0, nullable=False)
+    readable: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    note: Mapped[str | None] = mapped_column(String(200))
+
+    document: Mapped[Document] = relationship(back_populates="pages")
+
+
+class ProcessingJob(Base):
+    __tablename__ = "processing_jobs"
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"),
+                                    primary_key=True, autoincrement=True)
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"),
+                                             nullable=False, index=True)
+    stage: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(40))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow,
+                                                 nullable=False)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    details: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict, nullable=False)
+
+    document: Mapped[Document] = relationship(back_populates="jobs")
