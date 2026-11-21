@@ -1,0 +1,91 @@
+# Local / single-host deployment of the full Document Vault stack.
+#   cp .env.example .env && python -m app.cli generate-secrets >> .env   (then edit)
+#   docker compose up -d --build
+#   docker compose run --rm api python -m app.cli create-admin --email you@example.com
+name: document-vault
+
+x-app: &app
+  build: .
+  image: document-vault:latest
+  env_file: .env
+  environment:
+    DV_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-vault}:${POSTGRES_PASSWORD:-vault}@postgres:5432/${POSTGRES_DB:-vault}
+    DV_REDIS_URL: redis://redis:6379/0
+    DV_S3_ENDPOINT_URL: http://minio:9000
+    DV_S3_ACCESS_KEY: ${MINIO_ROOT_USER:-vaultminio}
+    DV_S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-change-me-minio-secret}
+    DV_QDRANT_URL: http://qdrant:6333
+  restart: unless-stopped
+  extra_hosts:
+    - "host.docker.internal:host-gateway"   # lets the app reach an Ollama server on the host
+
+services:
+  migrate:
+    <<: *app
+    command: ["migrate"]
+    restart: "no"
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *app
+    command: ["api"]
+    ports: ["8000:8000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      minio: { condition: service_started }
+
+  worker:
+    <<: *app
+    command: ["worker"]
+    healthcheck: { disable: true }
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-vault}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vault}
+      POSTGRES_DB: ${POSTGRES_DB:-vault}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vault} -d ${POSTGRES_DB:-vault}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  minio:
+    image: minio/minio:RELEASE.2024-12-18T13-15-44Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-vaultminio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-change-me-minio-secret}
+    ports: ["9001:9001"]          # MinIO console (local only; remove in production)
+    volumes: [miniodata:/data]
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.5
+    volumes: [qdrantdata:/qdrant/storage]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
+  qdrantdata:

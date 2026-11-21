@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false}'>
+  <title>{% block title %}Document Vault{% endblock %} · Admin</title>
+  <link rel="stylesheet" href="/admin/static/vendor/bootstrap.min.css">
+  <link rel="stylesheet" href="/admin/static/vendor/bootstrap-icons.min.css">
+  <link rel="stylesheet" href="/admin/static/app.css">
+  <script src="/admin/static/vendor/htmx.min.js" defer></script>
+  <script src="/admin/static/vendor/bootstrap.bundle.min.js" defer></script>
+  <script src="/admin/static/app.js" defer></script>
+</head>
+<body {% if s %}hx-headers='{"X-CSRF-Token": "{{ s.csrf_token }}"}'{% endif %}>
+{% if s %}
+<nav class="navbar navbar-expand-md bg-dark navbar-dark mb-4">
+  <div class="container-fluid">
+    <a class="navbar-brand fw-semibold" href="/admin"><i class="bi bi-shield-lock"></i> Document Vault</a>
+    <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#nav"><span class="navbar-toggler-icon"></span></button>
+    <div class="collapse navbar-collapse" id="nav">
+      <ul class="navbar-nav me-auto">
+        <li class="nav-item"><a class="nav-link" href="/admin">Overview</a></li>
+        <li class="nav-item"><a class="nav-link" href="/admin/projects">Projects</a></li>
+        <li class="nav-item"><a class="nav-link" href="/admin/providers">LLM providers</a></li>
+        <li class="nav-item"><a class="nav-link" href="/admin/audit">Audit log</a></li>
+        <li class="nav-item"><a class="nav-link" href="/docs" target="_blank">API docs</a></li>
+      </ul>
+      <span class="navbar-text me-3 small">{{ s.email }}</span>
+      <a class="btn btn-outline-light btn-sm me-2" href="/admin/account">Account</a>
+      <form method="post" action="/admin/logout" class="d-inline">
+        <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
+        <button class="btn btn-light btn-sm">Log out</button>
+      </form>
+    </div>
+  </div>
+</nav>
+{% endif %}
+<main class="container-xl pb-5">
+  {% if msg %}<div class="alert alert-info">{{ msg }}</div>{% endif %}
+  {% if error %}<div class="alert alert-danger">{{ error }}</div>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

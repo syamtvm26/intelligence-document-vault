@@ -1,0 +1,85 @@
+{% extends "base.html" %}{% block title %}{{ project.name }}{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+  <div><h1 class="h3 mb-0">{{ project.name }}</h1>
+    <span class="text-secondary small"><code>{{ project.id }}</code> · <code>{{ project.slug }}</code></span>
+    <span class="badge status-{{ project.status }} ms-2">{{ project.status }}</span></div>
+  {% if project.status != "revoked" %}
+  <div class="d-flex gap-2">
+    {% for st, label, cls in [("active","Activate","success"),("disabled","Disable","warning"),("revoked","Revoke project","danger")] %}
+      {% if project.status != st %}
+      <form method="post" action="/admin/projects/{{ project.id }}/status" {% if st == "revoked" %}data-confirm="Revoke this project permanently? All keys stop working."{% endif %}>
+        <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}"><input type="hidden" name="status" value="{{ st }}">
+        <button class="btn btn-sm btn-outline-{{ cls }}">{{ label }}</button></form>
+      {% endif %}
+    {% endfor %}
+  </div>{% endif %}
+</div>
+
+<div class="row g-4">
+<div class="col-lg-7">
+<div class="card"><div class="card-body">
+<h2 class="h5 mb-3">Settings</h2>
+<form method="post" action="/admin/projects/{{ project.id }}/settings">
+  <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
+  <div class="row g-3">
+    <div class="col-md-6"><label class="form-label">Name</label><input name="name" class="form-control" value="{{ project.name }}" required></div>
+    <div class="col-md-6"><label class="form-label">LLM provider</label>
+      <select name="llm_provider_id" class="form-select"><option value="">Platform default</option>
+        {% for p in providers if p.is_active %}<option value="{{ p.id }}" {% if settings.llm_provider_id == p.id %}selected{% endif %}>{{ p.name }} ({{ p.model }})</option>{% endfor %}
+      </select></div>
+    <div class="col-12"><label class="form-label">Description</label><textarea name="description" class="form-control" rows="2">{{ project.description or "" }}</textarea></div>
+  </div>
+  <h3 class="h6 mt-4">Processing and storage</h3>
+  <div class="row">
+    {% for k in bool_settings %}
+    <div class="col-md-6"><div class="form-check form-switch">
+      <input class="form-check-input" type="checkbox" name="{{ k }}" id="{{ k }}" {% if settings[k] %}checked{% endif %}>
+      <label class="form-check-label" for="{{ k }}">{{ bool_labels[k] }}</label></div></div>
+    {% endfor %}
+  </div>
+  <div class="row g-3 mt-1">
+    <div class="col-md-3"><label class="form-label">Retention (days)</label><input type="number" min="1" name="retention_days" class="form-control" value="{{ settings.retention_days or '' }}" placeholder="forever"></div>
+    <div class="col-md-3"><label class="form-label">Max file (MB)</label><input type="number" min="1" name="max_file_mb" class="form-control" value="{{ settings.max_file_mb }}"></div>
+    <div class="col-md-3"><label class="form-label">Max pages</label><input type="number" min="1" name="max_pages" class="form-control" value="{{ settings.max_pages }}"></div>
+    <div class="col-md-3"><label class="form-label">Min confidence</label><input type="number" step="0.05" min="0" max="1" name="classification_min_confidence" class="form-control" value="{{ settings.classification_min_confidence }}"></div>
+    <div class="col-md-4"><label class="form-label">Extraction mode</label>
+      <select name="extraction_mode" class="form-select">{% for m in ["standard","custom","both"] %}<option {% if settings.extraction_mode == m %}selected{% endif %}>{{ m }}</option>{% endfor %}</select></div>
+  </div>
+  <h3 class="h6 mt-4">Settings clients may override per request</h3>
+  <div class="row">{% for k in overridable %}
+    <div class="col-md-6"><div class="form-check">
+      <input class="form-check-input" type="checkbox" name="allowed_overrides" value="{{ k }}" id="ov-{{ k }}" {% if k in project.allowed_overrides %}checked{% endif %}>
+      <label class="form-check-label" for="ov-{{ k }}"><code>{{ k }}</code></label></div></div>{% endfor %}
+  </div>
+  <button class="btn btn-primary mt-3" {% if project.status == "revoked" %}disabled{% endif %}>Save settings</button>
+</form>
+</div></div>
+</div>
+
+<div class="col-lg-5">
+<div class="card mb-4"><div class="card-body">
+  <h2 class="h5 mb-3">API keys</h2>
+  <div class="table-responsive"><table class="table table-sm align-middle">
+    <thead><tr><th>Prefix</th><th>Status</th><th>Last used</th><th></th></tr></thead><tbody>
+    {% for k in keys %}
+    <tr><td><code>{{ k.key_prefix }}</code></td>
+      <td><span class="badge key-{{ k.status }}">{{ k.status }}</span>{% if k.expires_at and k.status == "rotating" %}<div class="small text-secondary">until {{ k.expires_at.strftime("%Y-%m-%d %H:%M") }} UTC</div>{% endif %}</td>
+      <td class="small">{{ k.last_used_at.strftime("%Y-%m-%d %H:%M") if k.last_used_at else "never" }}</td>
+      <td class="text-end">{% if k.status != "revoked" %}
+        <form method="post" action="/admin/projects/{{ project.id }}/revoke" data-confirm="Revoke this key now?">
+          <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}"><input type="hidden" name="key_id" value="{{ k.id }}">
+          <button class="btn btn-sm btn-outline-danger">Revoke</button></form>{% endif %}</td></tr>
+    {% else %}<tr><td colspan="4" class="text-secondary">No keys.</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% if project.status != "revoked" %}
+  <form method="post" action="/admin/projects/{{ project.id }}/rotate" class="row g-2 align-items-end">
+    <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
+    <div class="col"><label class="form-label small">Grace period for old key (hours)</label><input type="number" min="0" max="720" name="grace_hours" value="24" class="form-control form-control-sm"></div>
+    <div class="col-auto"><button class="btn btn-sm btn-primary">Rotate key</button></div>
+  </form>{% endif %}
+</div></div>
+<div class="card"><div class="card-body"><h2 class="h6">Recent activity</h2>{% include "_audit_table.html" with context %}</div></div>
+</div>
+</div>
+{% endblock %}

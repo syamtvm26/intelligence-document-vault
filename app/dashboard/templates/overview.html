@@ -1,0 +1,21 @@
+{% extends "base.html" %}{% block title %}Overview{% endblock %}
+{% block content %}
+<h1 class="h3 mb-4">Overview</h1>
+<div class="row g-3 mb-4">
+  {% for label, value in [("Projects", stats.projects), ("Active projects", stats.active_projects), ("Valid API keys", stats.active_keys), ("LLM providers", stats.providers), ("API calls", stats.api_calls)] %}
+  <div class="col-6 col-md"><div class="card stat"><div class="card-body">
+    <div class="text-secondary small">{{ label }}</div><div class="fs-3 fw-semibold">{{ value }}</div>
+  </div></div></div>
+  {% endfor %}
+</div>
+<div class="card mb-4"><div class="card-body">
+  <h2 class="h6">Default LLM provider</h2>
+  {% if default_provider %}
+    <p class="mb-0">{{ default_provider.name }} · <code>{{ default_provider.provider_type }}</code> · <code>{{ default_provider.model }}</code></p>
+  {% else %}
+    <p class="mb-0 text-secondary">None yet. <a href="/admin/providers/new">Add a provider</a> before Phase 3 processing.</p>
+  {% endif %}
+</div></div>
+<h2 class="h5">Recent activity</h2>
+{% include "_audit_table.html" with context %}
+{% endblock %}

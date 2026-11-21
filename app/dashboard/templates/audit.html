@@ -1,0 +1,3 @@
+{% extends "base.html" %}{% block title %}Audit log{% endblock %}
+{% block content %}<h1 class="h3 mb-3">Audit log</h1><p class="text-secondary">Latest 200 events.</p>
+{% include "_audit_table.html" with context %}{% endblock %}

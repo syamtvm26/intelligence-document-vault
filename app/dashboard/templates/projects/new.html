@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% block title %}New project{% endblock %}
+{% block content %}
+<h1 class="h3 mb-4">New project</h1>
+<div class="card" style="max-width:640px"><div class="card-body">
+<form method="post" action="/admin/projects/new">
+  <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
+  <div class="mb-3"><label class="form-label">Name</label><input name="name" class="form-control" required minlength="2" maxlength="200"></div>
+  <div class="mb-3"><label class="form-label">Description</label><textarea name="description" class="form-control" rows="2" maxlength="2000"></textarea></div>
+  <p class="small text-secondary">The project starts with safe defaults (nothing stored except structured results, no vector indexing). You can change settings after creating it.</p>
+  <button class="btn btn-primary">Create project and API key</button>
+</form></div></div>
+{% endblock %}

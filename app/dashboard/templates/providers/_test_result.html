@@ -1,0 +1,2 @@
+{% if result.ok %}<span class="text-success"><i class="bi bi-check-circle"></i> {{ result.detail }}</span>{% else %}<span class="text-danger"><i class="bi bi-x-circle"></i> {{ result.detail }}</span>{% endif %}
+<span class="text-secondary">({{ result.latency_ms }} ms)</span>

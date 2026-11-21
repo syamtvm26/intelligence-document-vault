@@ -1,0 +1,32 @@
+{% extends "base.html" %}{% block title %}{{ "Edit" if provider else "Add" }} LLM provider{% endblock %}
+{% block content %}
+<h1 class="h3 mb-4">{{ "Edit " ~ provider.name if provider else "Add LLM provider" }}</h1>
+<div class="card" style="max-width:720px"><div class="card-body">
+<form method="post" action="{{ '/admin/providers/' ~ provider.id if provider else '/admin/providers/new' }}" id="provider-form" data-default-urls='{{ default_urls | tojson }}'>
+  <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
+  <div class="row g-3">
+    <div class="col-md-6"><label class="form-label">Display name</label>
+      <input name="name" class="form-control" required value="{{ provider.name if provider else values.get('name') or '' }}"></div>
+    <div class="col-md-6"><label class="form-label">Provider</label>
+      <select name="provider_type" id="provider_type" class="form-select" {% if provider %}disabled{% endif %}>
+        {% for t in types %}<option value="{{ t }}" {% if (provider and provider.provider_type == t) or values.get('provider_type') == t %}selected{% endif %}>{{ t.replace("_", " ") }}</option>{% endfor %}
+      </select>{% if provider %}<div class="form-text">To change the provider type, add a new provider.</div>{% endif %}</div>
+    <div class="col-md-6"><label class="form-label">Model</label>
+      <input name="model" class="form-control" required placeholder="e.g. the model ID from your provider" value="{{ provider.model if provider else values.get('model') or '' }}"></div>
+    <div class="col-md-6"><label class="form-label">Base URL</label>
+      <input name="base_url" id="base_url" class="form-control" value="{{ (provider.base_url or '') if provider else values.get('base_url') or '' }}" placeholder="provider default">
+      <div class="form-text">Leave empty to use the provider's default endpoint.</div></div>
+    <div class="col-12"><label class="form-label">API key</label>
+      <input name="api_key" type="password" class="form-control" autocomplete="off" placeholder="{{ ('Saved (••••' ~ provider.api_key_last4 ~ '). Leave empty to keep it.') if provider and provider.api_key_last4 else 'Not needed for local Ollama' }}"></div>
+    <div class="col-md-4"><label class="form-label">Temperature</label><input name="temperature" type="number" step="0.1" min="0" max="2" class="form-control" value="{{ provider.params.get('temperature', '') if provider else '0' }}"></div>
+    <div class="col-md-4"><label class="form-label">Max tokens</label><input name="max_tokens" type="number" min="1" class="form-control" value="{{ provider.params.get('max_tokens', '') if provider else '' }}"></div>
+    <div class="col-md-4"><label class="form-label">Timeout (s)</label><input name="timeout_seconds" type="number" min="1" class="form-control" value="{{ provider.params.get('timeout_seconds', '') if provider else '60' }}"></div>
+    <div class="col-12">
+      <div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="is_default" id="is_default" {% if provider and provider.is_default %}checked{% endif %}><label class="form-check-label" for="is_default">Use as platform default</label></div>
+      {% if provider %}<div class="form-check form-switch"><input class="form-check-input" type="checkbox" name="is_active" id="is_active" {% if provider.is_active %}checked{% endif %}><label class="form-check-label" for="is_active">Active</label></div>{% endif %}
+    </div>
+  </div>
+  <button class="btn btn-primary mt-4">Save provider</button>
+  <a class="btn btn-link mt-4" href="/admin/providers">Cancel</a>
+</form></div></div>
+{% endblock %}

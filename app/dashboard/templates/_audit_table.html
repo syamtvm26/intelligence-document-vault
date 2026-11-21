@@ -1,0 +1,11 @@
+{% set items = recent if recent is defined else (rows if rows is defined else audit) %}
+<div class="table-responsive"><table class="table table-sm align-middle">
+  <thead><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Project</th><th>Target</th><th>IP</th></tr></thead>
+  <tbody>
+  {% for r in items %}
+    <tr><td class="text-nowrap small">{{ r.created_at.strftime("%Y-%m-%d %H:%M:%S") }}</td>
+      <td class="small">{{ r.actor_type }}{% if r.actor_id %} <code>{{ r.actor_id }}</code>{% endif %}</td>
+      <td><code>{{ r.action }}</code></td><td class="small"><code>{{ r.project_id or "" }}</code></td>
+      <td class="small"><code>{{ r.target or "" }}</code></td><td class="small">{{ r.ip or "" }}</td></tr>
+  {% else %}<tr><td colspan="6" class="text-secondary">No activity yet.</td></tr>{% endfor %}
+  </tbody></table></div>

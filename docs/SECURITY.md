@@ -1,0 +1,78 @@
+# Security
+
+## Trust zones
+
+| Zone | Credential | Can do |
+| --- | --- | --- |
+| Client application | Project API key (+ optional HMAC) | Act only on its own project's data |
+| Administrator | Email/password → server-side session + CSRF token | Manage projects, keys, providers |
+| Worker | Internal (queue) | Process jobs created by the API |
+
+A project key can never call an admin route (rejected even when an admin cookie is also present).
+
+## Credentials
+
+- **API keys**: 256-bit random secret, format `dv_<env>_<prefix>_<secret>`. Stored as
+  HMAC-SHA256(pepper, key); compared in constant time; shown once. Rotation keeps old keys valid
+  for a grace period (default 24 h, `0` = revoke immediately). Revocation is immediate. Revoking a
+  project revokes all keys permanently.
+- **HMAC signing**: optional per project, timestamp window ±5 min, nonces stored in Redis to stop
+  replays. Secrets are encrypted at rest and shown once.
+- **Admin passwords**: Argon2id, minimum 12 characters with mixed case and digits, rehash on
+  login when parameters change. Login is rate-limited per IP and locked per account after
+  `DV_LOGIN_MAX_FAILURES` failures for `DV_LOGIN_LOCKOUT_MINUTES`. Unknown emails take the same
+  time as wrong passwords. The first admin is created with the CLI; there is no default account.
+- **Admin sessions**: random session ID in Redis, signed cookie, `HttpOnly`, `SameSite=Lax`,
+  `Secure` in production, server-side logout. CSRF token required on every unsafe request (form
+  field or `X-CSRF-Token` header).
+- **LLM provider keys**: AES-256-GCM, bound to the provider row as associated data, decrypted only
+  for the outbound call, never returned (only the last 4 characters are shown).
+
+## Encryption at rest
+
+`LocalKeyProvider` uses `DV_MASTER_KEY` (32 bytes). Ciphertexts carry a key ID so the master key
+can be rotated (`previous_keys`) and a KMS/Vault provider can replace it without data changes.
+Losing the master key means stored provider keys and HMAC secrets must be re-entered/re-issued.
+
+## Tenant isolation strategy
+
+1. The project is derived only from the authenticated key (`ProjectContext`); route handlers never
+   take a `project_id` from clients.
+2. Tenant repositories filter by the context's project ID; cross-project IDs return 404.
+3. From Phase 2/5: storage keys are prefixed `projects/{id}/`, Qdrant queries filter by project
+   **and** results are re-checked against Postgres before returning.
+4. `tests/integration/test_isolation.py` holds the cross-tenant suite and grows with each phase.
+
+## Web and transport
+
+- Strict CSP (`default-src 'self'`, no inline scripts, vendored assets), `X-Frame-Options: DENY`,
+  `nosniff`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store` on admin pages, HSTS in
+  production.
+- HTTPS is terminated at a reverse proxy; set `DV_FORWARDED_ALLOW_IPS` to the proxy address.
+- Startup refuses production with insecure cookies, debug mode or in-memory Redis.
+
+## Abuse controls
+
+- Per-key API rate limit, per-IP login rate limit (fixed window in Redis).
+- Upload size/page limits (enforced from Phase 2) at app and proxy.
+- PDFs will be parsed in the worker with time and memory limits (Phase 2).
+
+## LLM safety (Phase 3 design)
+
+Document text is untrusted: delimited as data, never placed in system prompts; agents have no
+tools or network/filesystem/DB access; output must validate against a strict schema; low
+confidence yields `unknown` / `review_required`.
+
+## Logging and audit
+
+Structured JSON logs with request IDs; secrets, document text and extracted values are never
+logged. Every admin action, login (success and failure) and key event is written to `audit_logs`
+in the same transaction as the change.
+
+## Known limitations / to review
+
+- Admin-entered provider `base_url` may point at internal hosts (admins are trusted; restrict
+  egress at the network layer in production).
+- Single admin role in Phase 1.
+- `pip-audit`/`bandit` CI wiring arrives with the repository's CI (Phase 7 or when GitHub is
+  connected); `ruff` already runs the `S` (bandit) rule set.

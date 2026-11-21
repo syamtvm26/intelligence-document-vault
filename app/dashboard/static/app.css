@@ -1,0 +1,8 @@
+body { background: #f6f7f9; }
+.card { border: 1px solid #e3e6ea; }
+.stat .card-body { padding: .9rem 1rem; }
+.status-active, .key-active { background: #198754; }
+.status-disabled, .key-rotating { background: #fd7e14; }
+.status-revoked, .key-revoked { background: #6c757d; }
+.htmx-indicator { display: none; }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: inline-block; }

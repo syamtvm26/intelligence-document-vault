@@ -1,0 +1,14 @@
+{% extends "base.html" %}{% block title %}Account{% endblock %}
+{% block content %}
+<h1 class="h3 mb-4">Account</h1>
+<div class="card" style="max-width:520px"><div class="card-body">
+  <h2 class="h6 mb-3">Change password</h2>
+  <form method="post" action="/admin/account">
+    <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
+    <div class="mb-3"><label class="form-label">Current password</label><input type="password" name="current_password" class="form-control" required autocomplete="current-password"></div>
+    <div class="mb-3"><label class="form-label">New password</label><input type="password" name="new_password" class="form-control" required minlength="12" autocomplete="new-password">
+      <div class="form-text">At least 12 characters, mixing upper case, lower case and digits.</div></div>
+    <button class="btn btn-primary">Change password</button>
+  </form>
+</div></div>
+{% endblock %}

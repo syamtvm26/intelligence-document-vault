@@ -1,0 +1,380 @@
+"""Server-rendered admin dashboard (Jinja2 + HTMX + Bootstrap).
+
+Calls the same services as the admin JSON API. Every POST form carries a CSRF token.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, Form, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import func, select
+
+from app.api.deps import DbDep, StateDep, client_ip
+from app.api.v1.admin_auth import set_session_cookie
+from app.core.errors import AppError, AuthenticationError, PermissionDenied
+from app.core.ratelimit import enforce_rate_limit
+from app.core.security import constant_time_equals
+from app.domain.enums import LLMProviderType, ProjectStatus
+from app.domain.project_settings import OVERRIDABLE_FIELDS, ProjectSettings
+from app.infrastructure.db.models import ApiKey, LLMProviderConfig, Project, UsageCounter
+from app.infrastructure.db.repositories import (
+    AuditRepository,
+    LLMProviderRepository,
+    ProjectRepository,
+)
+from app.infrastructure.providers.llm.adapters import DEFAULT_BASE_URLS
+from app.services.admin_auth import SESSION_COOKIE, AdminAuthService, AdminSession
+from app.services.audit import Actor
+from app.services.llm_providers import LLMProviderService
+from app.services.projects import ProjectService
+
+templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+router = APIRouter(prefix="/admin", include_in_schema=False)
+
+BOOL_SETTINGS = ["store_original", "store_text", "store_extraction", "enable_ocr",
+                 "enable_classification", "enable_extraction", "enable_vector_index",
+                 "encrypt_at_rest", "require_hmac"]
+BOOL_LABELS = {
+    "store_original": "Store original PDF", "store_text": "Store extracted text",
+    "store_extraction": "Store structured extraction", "enable_ocr": "Enable OCR",
+    "enable_classification": "Enable classification", "enable_extraction": "Enable extraction",
+    "enable_vector_index": "Enable vector indexing", "encrypt_at_rest": "Encrypt at rest",
+    "require_hmac": "Require HMAC signing",
+}
+
+
+class LoginRedirect(Exception):
+    pass
+
+
+async def dashboard_session(request: Request, state: StateDep) -> AdminSession:
+    session = await state.sessions.load(request.cookies.get(SESSION_COOKIE))
+    if session is None:
+        raise AuthenticationError("Admin login required")
+    return session
+
+
+async def check_csrf(request: Request, session: AdminSession) -> None:
+    form = await request.form()
+    token = str(form.get("csrf_token") or request.headers.get("X-CSRF-Token") or "")
+    if not constant_time_equals(token, session.csrf_token):
+        raise PermissionDenied("Invalid CSRF token", code="CSRF_FAILED")
+
+
+def render(request: Request, name: str, ctx: dict[str, Any], status_code: int = 200) -> HTMLResponse:
+    return templates.TemplateResponse(request, name, ctx, status_code=status_code)
+
+
+def actor(request: Request, s: AdminSession) -> Actor:
+    return Actor("admin", s.admin_id, client_ip(request))
+
+
+def back(url: str, msg: str | None = None) -> RedirectResponse:
+    from urllib.parse import quote
+
+    return RedirectResponse(url + (f"?msg={quote(msg)}" if msg else ""), status_code=303)
+
+
+# ---------------- auth ----------------
+@router.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request) -> HTMLResponse:
+    return render(request, "login.html", {"error": None})
+
+
+@router.post("/login")
+async def login_submit(request: Request, state: StateDep, db: DbDep,
+                       email: str = Form(...), password: str = Form(...)) -> Response:
+    try:
+        await enforce_rate_limit(state.kv, f"login:{client_ip(request)}",
+                                 state.settings.rate_limit_login_per_minute)
+        admin = await AdminAuthService(db, state.kv, state.settings).authenticate(
+            email, password, client_ip(request))
+    except AppError as exc:
+        await db.commit()  # keep the failed-login audit entry
+        return render(request, "login.html", {"error": exc.message}, status_code=exc.status_code)
+    cookie, _ = await state.sessions.create(admin)
+    response = RedirectResponse("/admin", status_code=303)
+    set_session_cookie(response, state, cookie)
+    return response
+
+
+@router.post("/logout")
+async def logout(request: Request, state: StateDep,
+                 s: AdminSession = Depends(dashboard_session)) -> Response:
+    await check_csrf(request, s)
+    await state.sessions.destroy(s)
+    response = RedirectResponse("/admin/login", status_code=303)
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return response
+
+
+@router.get("/account", response_class=HTMLResponse)
+async def account(request: Request, s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    return render(request, "account.html", {"s": s, "error": None,
+                                            "msg": request.query_params.get("msg")})
+
+
+@router.post("/account")
+async def account_submit(request: Request, state: StateDep, db: DbDep,
+                         s: AdminSession = Depends(dashboard_session),
+                         current_password: str = Form(...), new_password: str = Form(...)
+                         ) -> Response:
+    await check_csrf(request, s)
+    try:
+        await AdminAuthService(db, state.kv, state.settings).change_password(
+            s.admin_id, current_password, new_password, client_ip(request))
+    except AppError as exc:
+        return render(request, "account.html", {"s": s, "error": exc.message, "msg": None}, 422)
+    return back("/admin/account", "Password changed")
+
+
+# ---------------- overview ----------------
+@router.get("", response_class=HTMLResponse)
+async def overview(request: Request, db: DbDep,
+                   s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    stats = {
+        "projects": await ProjectRepository(db).count(),
+        "active_projects": await db.scalar(select(func.count()).select_from(Project).where(
+            Project.status == ProjectStatus.ACTIVE)) or 0,
+        "active_keys": await db.scalar(select(func.count()).select_from(ApiKey).where(
+            ApiKey.status != "revoked")) or 0,
+        "providers": await db.scalar(select(func.count()).select_from(LLMProviderConfig)) or 0,
+        "api_calls": await db.scalar(select(func.coalesce(func.sum(UsageCounter.api_calls), 0)))
+        or 0,
+    }
+    default = await LLMProviderRepository(db).default()
+    recent = await AuditRepository(db).recent(limit=10)
+    return render(request, "overview.html", {"s": s, "stats": stats, "default_provider": default,
+                                             "recent": recent})
+
+
+# ---------------- projects ----------------
+@router.get("/projects", response_class=HTMLResponse)
+async def projects_list(request: Request, db: DbDep,
+                        s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    projects = await ProjectRepository(db).list(limit=500, cursor=None)
+    return render(request, "projects/list.html", {"s": s, "projects": projects,
+                                                  "msg": request.query_params.get("msg")})
+
+
+@router.get("/projects/new", response_class=HTMLResponse)
+async def project_new(request: Request, s: AdminSession = Depends(dashboard_session)
+                      ) -> HTMLResponse:
+    return render(request, "projects/new.html", {"s": s, "error": None})
+
+
+@router.post("/projects/new")
+async def project_create(request: Request, state: StateDep, db: DbDep,
+                         s: AdminSession = Depends(dashboard_session),
+                         name: str = Form(...), description: str = Form("")) -> Response:
+    await check_csrf(request, s)
+    try:
+        project, creds = await ProjectService(db, state.settings, state.keys).create(
+            actor(request, s), name=name, description=description or None)
+    except AppError as exc:
+        return render(request, "projects/new.html", {"s": s, "error": exc.message}, 422)
+    return render(request, "projects/credentials.html",
+                  {"s": s, "project": project, "creds": creds, "rotated": False})
+
+
+async def _project_page(request: Request, db, state, s, project_id: str,
+                        error: str | None = None, status_code: int = 200) -> HTMLResponse:
+    svc = ProjectService(db, state.settings, state.keys)
+    project = await svc.get(project_id)
+    return render(request, "projects/detail.html", {
+        "s": s, "project": project, "keys": await svc.list_keys(project_id),
+        "settings": ProjectSettings.model_validate(project.settings),
+        "bool_settings": BOOL_SETTINGS, "bool_labels": BOOL_LABELS,
+        "overridable": sorted(OVERRIDABLE_FIELDS),
+        "providers": await LLMProviderRepository(db).list(), "error": error,
+        "msg": request.query_params.get("msg"),
+        "audit": await AuditRepository(db).recent(project_id=project_id, limit=15),
+    }, status_code=status_code)
+
+
+@router.get("/projects/{project_id}", response_class=HTMLResponse)
+async def project_detail(project_id: str, request: Request, state: StateDep, db: DbDep,
+                         s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    return await _project_page(request, db, state, s, project_id)
+
+
+@router.post("/projects/{project_id}/settings")
+async def project_settings(project_id: str, request: Request, state: StateDep, db: DbDep,
+                           s: AdminSession = Depends(dashboard_session)) -> Response:
+    await check_csrf(request, s)
+    form = await request.form()
+    settings: dict[str, Any] = {k: (form.get(k) == "on") for k in BOOL_SETTINGS}
+    for k in ("max_file_mb", "max_pages"):
+        settings[k] = form.get(k)
+    settings["retention_days"] = form.get("retention_days") or None
+    settings["classification_min_confidence"] = form.get("classification_min_confidence")
+    settings["extraction_mode"] = form.get("extraction_mode")
+    settings["llm_provider_id"] = form.get("llm_provider_id") or None
+    changes = {"name": form.get("name"), "description": form.get("description") or None,
+               "settings": settings,
+               "allowed_overrides": [str(v) for v in form.getlist("allowed_overrides")]}
+    try:
+        await ProjectService(db, state.settings, state.keys).update(actor(request, s), project_id,
+                                                                    changes)
+    except AppError as exc:
+        await db.rollback()
+        return await _project_page(request, db, state, s, project_id, exc.message, 422)
+    return back(f"/admin/projects/{project_id}", "Settings saved")
+
+
+@router.post("/projects/{project_id}/status")
+async def project_status(project_id: str, request: Request, state: StateDep, db: DbDep,
+                         s: AdminSession = Depends(dashboard_session),
+                         status: str = Form(...)) -> Response:
+    await check_csrf(request, s)
+    try:
+        await ProjectService(db, state.settings, state.keys).update(
+            actor(request, s), project_id, {"status": status})
+    except (AppError, ValueError) as exc:
+        await db.rollback()
+        return await _project_page(request, db, state, s, project_id, str(exc), 422)
+    return back(f"/admin/projects/{project_id}", f"Project is now {status}")
+
+
+@router.post("/projects/{project_id}/rotate")
+async def project_rotate(project_id: str, request: Request, state: StateDep, db: DbDep,
+                         s: AdminSession = Depends(dashboard_session),
+                         grace_hours: int = Form(24)) -> Response:
+    await check_csrf(request, s)
+    svc = ProjectService(db, state.settings, state.keys)
+    try:
+        creds = await svc.rotate_key(actor(request, s), project_id, grace_hours)
+    except AppError as exc:
+        await db.rollback()
+        return await _project_page(request, db, state, s, project_id, exc.message, 409)
+    return render(request, "projects/credentials.html",
+                  {"s": s, "project": await svc.get(project_id), "creds": creds, "rotated": True})
+
+
+@router.post("/projects/{project_id}/revoke")
+async def project_revoke(project_id: str, request: Request, state: StateDep, db: DbDep,
+                         s: AdminSession = Depends(dashboard_session),
+                         key_id: str = Form("")) -> Response:
+    await check_csrf(request, s)
+    count = await ProjectService(db, state.settings, state.keys).revoke_key(
+        actor(request, s), project_id, key_id or None)
+    return back(f"/admin/projects/{project_id}", f"Revoked {count} key(s)")
+
+
+# ---------------- LLM providers ----------------
+@router.get("/providers", response_class=HTMLResponse)
+async def providers_list(request: Request, db: DbDep,
+                         s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    return render(request, "providers/list.html", {
+        "s": s, "providers": await LLMProviderRepository(db).list(),
+        "msg": request.query_params.get("msg")})
+
+
+def _provider_form_ctx(s, provider=None, error=None, values=None) -> dict[str, Any]:
+    return {"s": s, "provider": provider, "error": error, "values": values or {},
+            "types": [t.value for t in LLMProviderType],
+            "default_urls": {k.value: v or "" for k, v in DEFAULT_BASE_URLS.items()}}
+
+
+def _params_from_form(form) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+    for key, cast in (("temperature", float), ("max_tokens", int), ("timeout_seconds", float)):
+        raw = form.get(key)
+        if raw not in (None, ""):
+            try:
+                params[key] = cast(raw)
+            except ValueError as exc:
+                raise AppError(f"{key} must be a number", code="VALIDATION_ERROR",
+                               status_code=422) from exc
+    return params
+
+
+@router.get("/providers/new", response_class=HTMLResponse)
+async def provider_new(request: Request, s: AdminSession = Depends(dashboard_session)
+                       ) -> HTMLResponse:
+    return render(request, "providers/form.html", _provider_form_ctx(s))
+
+
+@router.post("/providers/new")
+async def provider_create(request: Request, state: StateDep, db: DbDep,
+                          s: AdminSession = Depends(dashboard_session)) -> Response:
+    await check_csrf(request, s)
+    form = await request.form()
+    values = {k: form.get(k) for k in ("name", "provider_type", "model", "base_url")}
+    try:
+        await LLMProviderService(db, state.settings, state.keys).create(
+            actor(request, s), name=str(form.get("name", "")),
+            provider_type=str(form.get("provider_type", "")), model=str(form.get("model", "")),
+            base_url=str(form.get("base_url") or "") or None,
+            api_key=str(form.get("api_key") or "") or None, params=_params_from_form(form),
+            is_default=form.get("is_default") == "on")
+    except (AppError, ValueError) as exc:
+        await db.rollback()
+        msg = exc.message if isinstance(exc, AppError) else "Invalid provider type"
+        return render(request, "providers/form.html", _provider_form_ctx(s, None, msg, values), 422)
+    return back("/admin/providers", "Provider added")
+
+
+@router.get("/providers/{provider_id}", response_class=HTMLResponse)
+async def provider_edit(provider_id: str, request: Request, state: StateDep, db: DbDep,
+                        s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    provider = await LLMProviderService(db, state.settings, state.keys).get(provider_id)
+    return render(request, "providers/form.html", _provider_form_ctx(s, provider))
+
+
+@router.post("/providers/{provider_id}")
+async def provider_update(provider_id: str, request: Request, state: StateDep, db: DbDep,
+                          s: AdminSession = Depends(dashboard_session)) -> Response:
+    await check_csrf(request, s)
+    form = await request.form()
+    svc = LLMProviderService(db, state.settings, state.keys)
+    try:
+        await svc.update(actor(request, s), provider_id, {
+            "name": form.get("name"), "model": form.get("model"),
+            "base_url": str(form.get("base_url") or "") or None,
+            "api_key": str(form.get("api_key") or "") or None,
+            "params": _params_from_form(form),
+            "is_active": form.get("is_active") == "on",
+            "is_default": form.get("is_default") == "on",
+        })
+    except AppError as exc:
+        await db.rollback()
+        provider = await svc.get(provider_id)
+        return render(request, "providers/form.html",
+                      _provider_form_ctx(s, provider, exc.message), 422)
+    return back("/admin/providers", "Provider saved")
+
+
+@router.post("/providers/{provider_id}/delete")
+async def provider_delete(provider_id: str, request: Request, state: StateDep, db: DbDep,
+                          s: AdminSession = Depends(dashboard_session)) -> Response:
+    await check_csrf(request, s)
+    try:
+        await LLMProviderService(db, state.settings, state.keys).delete(actor(request, s),
+                                                                        provider_id)
+    except AppError as exc:
+        await db.rollback()
+        return back("/admin/providers", exc.message)
+    return back("/admin/providers", "Provider deleted")
+
+
+@router.post("/providers/{provider_id}/test", response_class=HTMLResponse)
+async def provider_test(provider_id: str, request: Request, state: StateDep, db: DbDep,
+                        s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    await check_csrf(request, s)
+    result = await LLMProviderService(db, state.settings, state.keys,
+                                      transport=state.llm_transport).test(actor(request, s),
+                                                                          provider_id)
+    return render(request, "providers/_test_result.html", {"result": result})
+
+
+# ---------------- audit ----------------
+@router.get("/audit", response_class=HTMLResponse)
+async def audit_page(request: Request, db: DbDep,
+                     s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    return render(request, "audit.html", {"s": s,
+                                          "rows": await AuditRepository(db).recent(limit=200)})

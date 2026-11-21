@@ -1,0 +1,23 @@
+{% extends "base.html" %}{% block title %}LLM providers{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h1 class="h3 mb-0">LLM providers</h1><a class="btn btn-primary" href="/admin/providers/new"><i class="bi bi-plus-lg"></i> Add provider</a>
+</div>
+<p class="text-secondary">The default provider is used by every project that doesn't pick its own. Keys are encrypted and never shown again after saving.</p>
+<div class="table-responsive"><table class="table align-middle">
+  <thead><tr><th>Name</th><th>Type</th><th>Model</th><th>Key</th><th>Status</th><th>Connection</th><th></th></tr></thead><tbody>
+  {% for p in providers %}
+  <tr><td class="fw-semibold">{{ p.name }} {% if p.is_default %}<span class="badge bg-primary">default</span>{% endif %}</td>
+    <td><code>{{ p.provider_type }}</code></td><td><code>{{ p.model }}</code></td>
+    <td class="small">{{ ("••••" ~ p.api_key_last4) if p.api_key_last4 else "none" }}</td>
+    <td>{{ "active" if p.is_active else "inactive" }}</td>
+    <td id="test-{{ p.id }}" class="small">{% if p.last_test_ok is none %}<span class="text-secondary">not tested</span>{% elif p.last_test_ok %}<span class="text-success">ok</span>{% else %}<span class="text-danger">failed</span>{% endif %}</td>
+    <td class="text-end text-nowrap">
+      <button class="btn btn-sm btn-outline-primary" hx-post="/admin/providers/{{ p.id }}/test" hx-target="#test-{{ p.id }}" hx-indicator="#spin-{{ p.id }}">Test <span id="spin-{{ p.id }}" class="spinner-border spinner-border-sm htmx-indicator"></span></button>
+      <a class="btn btn-sm btn-outline-secondary" href="/admin/providers/{{ p.id }}">Edit</a>
+      <form method="post" action="/admin/providers/{{ p.id }}/delete" class="d-inline" data-confirm="Delete this provider?">
+        <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}"><button class="btn btn-sm btn-outline-danger">Delete</button></form>
+    </td></tr>
+  {% else %}<tr><td colspan="7" class="text-secondary">No providers yet.</td></tr>{% endfor %}
+  </tbody></table></div>
+{% endblock %}

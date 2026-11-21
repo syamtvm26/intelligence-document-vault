@@ -1,0 +1,200 @@
+"""Request/response models for the HTTP API (reflected in OpenAPI)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Generic, TypeVar
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+from app.domain.enums import LLMProviderType, ProjectStatus
+from app.domain.project_settings import ProjectSettings
+
+T = TypeVar("T")
+
+
+class Envelope(BaseModel, Generic[T]):
+    success: bool = True
+    data: T
+    request_id: str | None = None
+
+
+class ErrorBody(BaseModel):
+    code: str
+    message: str
+    details: Any | None = None
+
+
+class ErrorEnvelope(BaseModel):
+    success: bool = False
+    error: ErrorBody
+    request_id: str | None = None
+
+
+class Page(BaseModel, Generic[T]):
+    items: list[T]
+    next_cursor: str | None = None
+
+
+# ---------- admin auth ----------
+class LoginRequest(BaseModel):
+    email: str = Field(max_length=320)
+    password: str = Field(max_length=1024)
+
+
+class AdminMe(BaseModel):
+    id: str
+    email: str
+    csrf_token: str
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(max_length=1024)
+    new_password: str = Field(min_length=12, max_length=1024)
+
+
+# ---------- projects ----------
+class ProjectCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=2, max_length=200)
+    slug: str | None = Field(default=None, max_length=60)
+    description: str | None = Field(default=None, max_length=2000)
+    settings: dict[str, Any] = Field(default_factory=dict,
+                                     description="Partial ProjectSettings; omitted = safe default")
+    allowed_overrides: list[str] = Field(default_factory=list)
+
+
+class ProjectUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(default=None, min_length=2, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+    settings: dict[str, Any] | None = None
+    allowed_overrides: list[str] | None = None
+    status: ProjectStatus | None = None
+
+
+class ApiKeyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    name: str
+    key_prefix: str
+    status: str
+    created_at: datetime
+    expires_at: datetime | None
+    revoked_at: datetime | None
+    last_used_at: datetime | None
+
+
+class ProjectOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    name: str
+    slug: str
+    description: str | None
+    status: ProjectStatus
+    settings: ProjectSettings
+    allowed_overrides: list[str]
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProjectDetail(ProjectOut):
+    api_keys: list[ApiKeyOut]
+
+
+class IssuedCredentialsOut(BaseModel):
+    key_id: str
+    api_key: str = Field(description="Shown only once. Store it securely.")
+    hmac_secret: str | None = Field(default=None,
+                                    description="Shown only once. Used for optional HMAC signing.")
+
+
+class ProjectCreated(BaseModel):
+    project: ProjectOut
+    credentials: IssuedCredentialsOut
+
+
+class RotateKeyRequest(BaseModel):
+    grace_hours: int | None = Field(default=None, ge=0, le=720,
+                                    description="Old key stays valid this long. Default from config.")
+
+
+class RevokeKeyRequest(BaseModel):
+    key_id: str | None = Field(default=None, description="Omit to revoke all keys of the project")
+
+
+class RevokeResult(BaseModel):
+    revoked: int
+
+
+# ---------- LLM providers ----------
+class LLMProviderCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=2, max_length=120)
+    provider_type: LLMProviderType
+    model: str = Field(min_length=1, max_length=200)
+    base_url: str | None = Field(default=None, max_length=500)
+    api_key: str | None = Field(default=None, max_length=1000, description="Write-only")
+    params: dict[str, Any] = Field(default_factory=dict)
+    is_default: bool = False
+
+
+class LLMProviderUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    model: str | None = Field(default=None, max_length=200)
+    base_url: str | None = Field(default=None, max_length=500)
+    api_key: str | None = Field(default=None, max_length=1000, description="Write-only")
+    params: dict[str, Any] | None = None
+    is_default: bool | None = None
+    is_active: bool | None = None
+
+
+class LLMProviderOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    name: str
+    provider_type: LLMProviderType
+    model: str
+    base_url: str | None
+    has_api_key: bool
+    api_key_last4: str | None
+    params: dict[str, Any]
+    is_default: bool
+    is_active: bool
+    last_test_ok: bool | None
+    last_tested_at: datetime | None
+    created_at: datetime
+
+
+class ProviderTestResult(BaseModel):
+    ok: bool
+    latency_ms: int
+    detail: str
+    models: list[str] | None = None
+
+
+# ---------- client ----------
+class MeOut(BaseModel):
+    project_id: str
+    project_name: str
+    key_id: str
+    settings: ProjectSettings
+    allowed_overrides: list[str]
+
+
+class AuditLogOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    created_at: datetime
+    actor_type: str
+    actor_id: str | None
+    project_id: str | None
+    action: str
+    target: str | None
+    ip: str | None
+    request_id: str | None
+    details: dict[str, Any]
+
+
+__all__ = ["EmailStr"]
