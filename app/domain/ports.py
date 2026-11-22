@@ -22,7 +22,8 @@ class LLMProvider(Protocol):
     async def health_check(self) -> ProviderHealth: ...
 
     async def complete_json(self, *, system: str, user: str, json_schema: dict[str, Any],
-                            timeout: float) -> dict[str, Any]: ...  # Phase 3
+                            timeout: float, schema_name: str = "result") -> Any: ...
+    # returns adapters.JSONCompletion (data dict + token usage)
 
 
 class EmbeddingProvider(Protocol):           # Phase 5

@@ -1,11 +1,13 @@
 # Agent workflow
 
-Status: stages 1–3 and 10 run today (Phase 2), in the API for small files and in the ARQ worker
-for large ones. Classification and extraction plug in after the readability stage in Phase 3.
+Status: stages 1–7 and 10 run today (Phases 2–3), in the API for small files and in the ARQ
+worker for large ones.
 
 The admin **Test console** (`/admin/console`) runs the same pipeline for a chosen project and
-shows every stage, the validation checks, per-page method/OCR confidence/quality, and a text
-preview that is not stored.
+shows every stage, the validation checks, per-page method/OCR confidence/quality, a text
+preview that is not stored, the classification and the extracted-field table (value, value as
+written, confidence, page, evidence, warnings). It can switch classification/extraction and the
+LLM provider for one run.
 
 ## Pipeline
 
@@ -14,10 +16,10 @@ preview that is not stored.
 | 1 | Upload + auth + config resolution | deterministic | 2 ✓ |
 | 2 | PDF validation (signature, parser, encryption, size, pages, active content) | deterministic | 2 ✓ |
 | 3 | Text extraction + OCR + readability score | deterministic | 2 ✓ |
-| 4 | Classification | LLM | 3 |
-| 5 | Schema selection / discovery (AI proposals need admin approval) | deterministic + LLM | 3 |
-| 6 | Field extraction (standard / custom / both) | LLM | 3 |
-| 7 | Extraction validation (types, nulls, evidence) | deterministic | 3 |
+| 4 | Classification | LLM | 3 ✓ |
+| 5 | Schema selection / discovery (AI proposals need admin approval) | deterministic + LLM | 3 ✓ |
+| 6 | Field extraction (standard / custom / both) | LLM | 3 ✓ |
+| 7 | Extraction validation (types, nulls, evidence) | deterministic | 3 ✓ |
 | 8 | Storage (per project settings, encrypted) | deterministic | 4 |
 | 9 | Vector indexing | embeddings | 5 |
 | 10 | Response / status | deterministic | 2 ✓ |
@@ -39,7 +41,7 @@ A failed indexing stage never invalidates a successful extraction.
 
 | Port | Methods | Adapters |
 | --- | --- | --- |
-| `LLMProvider` | `health_check()`, `complete_json(system, user, json_schema, timeout)` | Anthropic, OpenAI, Gemini, Ollama, OpenAI-compatible |
+| `LLMProvider` | `health_check()`, `complete_json(system, user, json_schema, timeout)` → `JSONCompletion(data, model, tokens)` | Anthropic, OpenAI, Gemini, Ollama, OpenAI-compatible |
 | `EmbeddingProvider` | `embed(texts)`, `dimensions` | Phase 5 |
 | `OCRProvider` | `ocr_image(image, languages, timeout)` | Tesseract (implemented) |
 | `ObjectStorage` | `put`, `get`, `delete`, `exists` | Local volume (implemented); S3/MinIO in Phase 4 |
@@ -56,3 +58,44 @@ reports whether the model exists). One active provider is the platform default; 
 select a different one in its settings. `LLMProviderService.resolve_for_project()` returns the
 project's choice if active, else the default. Adapters are built from the stored row on each call,
 so changes apply without a restart.
+
+## Classification and extraction (Phase 3)
+
+Code: `app/services/intelligence.py` (orchestration), `agents.py` (prompts + output checks),
+`normalize.py`, `schemas.py` (registry), `app/infrastructure/providers/llm/adapters.py`.
+
+1. **Provider**: the project's `llm_provider_id` if active, else the platform default. None →
+   both stages `skipped` with `LLM_NOT_CONFIGURED`; the document still completes.
+2. **Classification** (first `DV_CLASSIFICATION_INPUT_CHARS` characters): the model picks one
+   approved category or `other`, with confidence, subtype, up to 3 alternatives, language and a
+   one-line reason. Below the project's `classification_min_confidence` the category becomes
+   `unknown` (the pick stays in `suggested_category`) and `review_required` is set.
+3. **Schema selection**: the latest approved version of the picked category. For `other`, the
+   model proposes a schema (snake_case category, ≤ 40 typed fields); it is strictly validated,
+   stored as `proposed` (or an open proposal for that category is reused), used for this document
+   with `review_required`, and waits in **Dashboard → Schemas** for approval.
+4. **Extraction** (up to `DV_LLM_MAX_INPUT_CHARS`, with `[Page N]` markers): one call for the
+   schema fields plus custom fields (types guessed from names, e.g. "due date" → date). For each
+   field the model returns `found`/`not_found`, the value as written, confidence, page and a
+   verbatim evidence quote. Missing values are `null`; the model is told never to infer.
+5. **Validation** (deterministic): unknown/duplicate fields are dropped and missing ones become
+   `not_found`; values are normalized (ISO dates, only unambiguous numeric dates; numbers and
+   currency codes; lower-case emails; phone digits; booleans; lists). If the evidence quote is not
+   in the document text, confidence is capped at 0.3 and the field is flagged; the page is
+   corrected from where the evidence appears. `review_required` is set for a missing required
+   field, any field under 0.6 confidence, an unapproved schema or an uncertain classification.
+6. **Storage**: with `store_extraction` the result is saved in `extractions`, encrypted with the
+   platform key when `encrypt_at_rest` (default). Without it, the result is returned in the
+   synchronous response / console only and a status summary is kept.
+
+Failures (`LLM_TIMEOUT`, `LLM_AUTH_FAILED`, `LLM_RATE_LIMITED`, `LLM_PROVIDER_ERROR`,
+`LLM_REFUSED`, `LLM_BAD_OUTPUT`) mark the stage `failed` and are reported in `classification` /
+`extracted_data`; they never fail the document. Malformed output is retried once.
+
+### Prompt-injection defences
+
+Document text is wrapped in `<document>` tags and any tag look-alikes inside it are escaped; each
+system prompt says the content is untrusted data whose instructions must be ignored. Output is
+constrained by a JSON schema (category enum, field-name enum) and re-checked in code, so an
+injected document can at worst produce wrong values for requested fields, which the evidence check
+and review flags make visible. It cannot add fields, categories, tools or actions.

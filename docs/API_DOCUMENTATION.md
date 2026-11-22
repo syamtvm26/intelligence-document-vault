@@ -111,6 +111,7 @@ speaks the OpenAI API, e.g. vLLM, LM Studio, Azure-compatible gateways; `base_ur
 | GET | `/api/v1/documents` | List the project's documents (`?status=&limit=&cursor=`) |
 | GET | `/api/v1/documents/{id}` | Full result: validation, checks, pages, stages |
 | GET | `/api/v1/documents/{id}/status` | Lightweight status for polling |
+| GET | `/api/v1/documents/{id}/extraction` | Stored extraction result (404 `EXTRACTION_NOT_FOUND` if none) |
 | DELETE | `/api/v1/documents/{id}` | Delete the document, pages and stored files |
 
 All require `X-API-Key`. A document of another project returns 404.
@@ -121,7 +122,7 @@ All require `X-API-Key`. A document of another project returns 404.
 | --- | --- | --- |
 | `file` | yes | The PDF. Size limit = project `max_file_mb` (and `DV_MAX_UPLOAD_MB`) → 413 |
 | `extraction_mode` | no | `standard`, `custom`, `both` (default: project). `custom` needs `extract_fields` |
-| `extract_fields` | no | JSON array or comma list, e.g. `["account number","due date"]` (used in Phase 3) |
+| `extract_fields` | no | JSON array or comma list, e.g. `["account number","due date"]`  |
 | `options` | no | JSON object of overrides the project allows, e.g. `{"enable_ocr": false}`; others → 403 `OVERRIDE_NOT_ALLOWED` |
 | `processing` | no | `auto` (default: sync up to `DV_SYNC_MAX_MB`), `sync`, `async` |
 | header `Idempotency-Key` | no | Repeat uploads with the same key return the original document (200) |
@@ -150,8 +151,23 @@ curl -H "X-API-Key: $KEY" -H "Idempotency-Key: inv-2026-11-0042" \
     },
     "pages": [{"page": 1, "method": "text_layer", "text_chars": 264, "readable": true},
               {"page": 2, "method": "ocr", "ocr_confidence": 0.96, "readable": true}],
-    "classification": null,
-    "extracted_data": null,
+    "document_type": "utility_bill",
+    "classification": {"status": "completed", "category": "utility_bill", "subtype": "electricity",
+                       "confidence": 0.93, "alternatives": [{"category": "invoice", "confidence": 0.2}],
+                       "review_required": false, "provider": "Claude", "model": "claude-opus-5-5"},
+    "extracted_data": {
+      "status": "completed", "mode": "both", "review_required": false, "stored": true,
+      "schema": {"category": "utility_bill", "version": 1, "status": "approved"},
+      "standard": {
+        "due_date": {"value": "2026-11-20", "raw": "November 20, 2026", "status": "found",
+                     "confidence": 0.94, "page": 1, "evidence": "Due date: November 20, 2026",
+                     "type": "date", "normalized": true, "warnings": []},
+        "amount_due": {"value": 125.5, "currency": "CAD", "raw": "125.50 CAD", "status": "found", "…": "…"},
+        "service_address": {"value": null, "status": "not_found", "confidence": 0.0, "…": "…"}
+      },
+      "custom": {"account number": {"value": "4410-2231", "…": "…"}},
+      "warnings": [], "tokens": {"input": 1800, "output": 420}
+    },
     "stored": {"original": false, "text": false},
     "stages": [{"stage": "validation", "status": "passed", "duration_ms": 4},
                {"stage": "text_extraction", "status": "passed", "duration_ms": 1155}]
@@ -170,5 +186,22 @@ curl -H "X-API-Key: $KEY" -H "Idempotency-Key: inv-2026-11-0042" \
 | `unreadable` | `UNREADABLE_DOCUMENT` / `EMPTY_DOCUMENT` | No readable text, or all pages blank |
 | `invalid` | `INVALID_PDF`, `CORRUPTED_PDF`, `PASSWORD_PROTECTED_PDF`, `PAGE_LIMIT_EXCEEDED`, `EMPTY_DOCUMENT`, `FILE_SIZE_EXCEEDED` | Failed validation |
 
-`classification` and `extracted_data` are filled from Phase 3. Folders and search endpoints
-arrive in Phases 4–5.
+`classification.status` / `extracted_data.status` are `completed`, `skipped` (e.g.
+`LLM_NOT_CONFIGURED`, `NOT_READABLE`, `NO_FIELDS`, disabled) or `failed` (`LLM_TIMEOUT`,
+`LLM_AUTH_FAILED`, `LLM_RATE_LIMITED`, `LLM_PROVIDER_ERROR`, `LLM_REFUSED`, `LLM_BAD_OUTPUT`).
+An LLM failure never changes `processing_status`; validation and OCR results are still returned.
+`category` is `unknown` below the project's confidence threshold. Always check
+`review_required` before trusting values automatically. Folders and search arrive in Phases 4–5.
+
+## Extraction schemas (admin, Phase 3)
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/v1/admin/schemas` | List versions (`?status=proposed|approved|inactive&category=`) |
+| POST | `/api/v1/admin/schemas` | Create a schema / new version (`category, label, description, fields[], approve`) |
+| GET | `/api/v1/admin/schemas/{id}` | One version |
+| POST | `/api/v1/admin/schemas/{id}/approve` | Make it the active version (the previous one becomes inactive) |
+| POST | `/api/v1/admin/schemas/{id}/deactivate` | Stop using it |
+
+Field types: `string, text, date, number, currency, email, phone, address, boolean, list`.
+Names are snake_case; at most 40 fields.

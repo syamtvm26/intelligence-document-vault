@@ -75,3 +75,28 @@ class PageMethod(StrEnum):
 class DocumentSource(StrEnum):
     API = "api"
     CONSOLE = "console"
+
+
+class SchemaStatus(StrEnum):
+    PROPOSED = "proposed"
+    APPROVED = "approved"
+    INACTIVE = "inactive"
+
+
+class SchemaSource(StrEnum):
+    BUILTIN = "builtin"
+    AI = "ai"
+    ADMIN = "admin"
+
+
+class FieldType(StrEnum):
+    STRING = "string"
+    TEXT = "text"
+    DATE = "date"
+    NUMBER = "number"
+    CURRENCY = "currency"
+    EMAIL = "email"
+    PHONE = "phone"
+    ADDRESS = "address"
+    BOOLEAN = "boolean"
+    LIST = "list"

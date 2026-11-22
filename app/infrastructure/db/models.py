@@ -1,4 +1,5 @@
-"""Phase 1 tables. Later phases add documents, pages, jobs, schemas, extractions, folders."""
+"""ORM tables. Phase 1: admin, projects, keys, audit, usage. Phase 2: documents, pages, jobs.
+Phase 3: extraction schema registry and extraction results. Later: folders, vectors."""
 
 from __future__ import annotations
 
@@ -146,6 +147,8 @@ class Document(TimestampMixin, Base):
     text_chars: Mapped[int | None] = mapped_column(Integer)
     document_type: Mapped[str | None] = mapped_column(String(80))      # Phase 3
     classification_confidence: Mapped[float | None] = mapped_column()  # Phase 3
+    classification: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict,
+                                                           nullable=False)
     extraction_mode: Mapped[str | None] = mapped_column(String(16))
     extract_fields: Mapped[list[str]] = mapped_column(JSONType, default=list, nullable=False)
     options: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict, nullable=False)
@@ -161,6 +164,8 @@ class Document(TimestampMixin, Base):
         back_populates="document", cascade="all, delete-orphan", order_by="DocumentPage.page_no")
     jobs: Mapped[list[ProcessingJob]] = relationship(
         back_populates="document", cascade="all, delete-orphan", order_by="ProcessingJob.id")
+    extraction: Mapped[Extraction | None] = relationship(cascade="all, delete-orphan",
+                                                         uselist=False)
 
 
 class DocumentPage(Base):
@@ -201,3 +206,52 @@ class ProcessingJob(Base):
     details: Mapped[dict[str, Any]] = mapped_column(JSONType, default=dict, nullable=False)
 
     document: Mapped[Document] = relationship(back_populates="jobs")
+
+
+class ExtractionSchema(TimestampMixin, Base):
+    """Versioned field definitions per document category. Only ``approved`` versions are used
+    automatically; AI-proposed schemas wait for an admin."""
+
+    __tablename__ = "extraction_schemas"
+    __table_args__ = (
+        UniqueConstraint("category", "version", name="uq_extraction_schemas_category_version"),
+        Index("ix_extraction_schemas_category_status", "category", "status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("sch"))
+    category: Mapped[str] = mapped_column(String(80), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    fields: Mapped[list[dict[str, Any]]] = mapped_column(JSONType, default=list, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="proposed", nullable=False)
+    source: Mapped[str] = mapped_column(String(16), default="admin", nullable=False)
+    proposed_by_model: Mapped[str | None] = mapped_column(String(200))
+    example_document_id: Mapped[str | None] = mapped_column(String(40))
+    approved_by: Mapped[str | None] = mapped_column(String(40))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Extraction(Base):
+    """Classification + extracted fields for one document. ``payload`` holds the result JSON,
+    encrypted with the platform key when the project encrypts at rest."""
+
+    __tablename__ = "extractions"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("ext"))
+    document_id: Mapped[str] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"),
+                                             nullable=False, unique=True)
+    project_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    schema_id: Mapped[str | None] = mapped_column(String(40))
+    schema_category: Mapped[str | None] = mapped_column(String(80))
+    schema_version: Mapped[int | None] = mapped_column(Integer)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
+    encrypted: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    provider_id: Mapped[str | None] = mapped_column(String(40))
+    model: Mapped[str | None] = mapped_column(String(200))
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    review_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow,
+                                                 nullable=False)

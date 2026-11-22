@@ -5,9 +5,10 @@ applications upload PDFs with a project API key; Document Vault validates them, 
 (with OCR), classifies the document, extracts structured fields with an admin-selected LLM,
 and optionally stores and indexes the results.
 
-**Status: Phases 1–2 of 7 complete.** Foundation (config, database, admin auth, projects,
-API keys, LLM provider settings, dashboard, Docker) plus PDF upload, validation, text extraction,
-OCR, readability results, background processing and an admin **test console**. See
+**Status: Phases 1–3 of 7 complete.** Foundation (config, database, admin auth, projects,
+API keys, LLM provider settings, dashboard, Docker), PDF upload, validation, text extraction,
+OCR, readability results, background processing, an admin **test console**, and LLM
+classification, schema registry/discovery and field extraction with evidence and review flags. See
 [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
 
 ## Stack

@@ -21,8 +21,12 @@ async def test_upload_text_pdf_sync(admin_client, client):
     assert v["is_valid"] and v["is_readable"] and v["readability"] == "readable"
     assert v["ocr_used"] is False and v["page_count"] == 2 and v["code"] == "OK"
     assert [p["method"] for p in d["pages"]] == ["text_layer", "text_layer"]
-    assert [s["stage"] for s in d["stages"]] == ["validation", "text_extraction"]
-    assert d["classification"] is None and d["extracted_data"] is None
+    assert [s["stage"] for s in d["stages"]] == ["validation", "text_extraction",
+                                                 "classification", "extraction"]
+    # no LLM provider configured: the document still completes, LLM stages are skipped
+    assert d["stages"][2]["status"] == "skipped"
+    assert d["classification"]["error_code"] == "LLM_NOT_CONFIGURED"
+    assert d["extracted_data"]["error_code"] == "LLM_NOT_CONFIGURED"
 
 
 async def test_scanned_pdf_ocr(admin_client, client, state):

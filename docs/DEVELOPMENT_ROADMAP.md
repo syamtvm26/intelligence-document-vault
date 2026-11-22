@@ -4,8 +4,8 @@
 | --- | --- | --- |
 | 1 | Repository, FastAPI foundation, configuration, database + migrations, admin auth, projects, API keys (rotation, revocation, HMAC), LLM provider settings, admin dashboard, Docker | **Done** (2026-11-21) |
 | 2 | Admin test console, PDF upload, validation, text extraction, OCR, readability results, async jobs | **Done** (2026-11-21) |
-| 3 | Classification, schema registry/discovery, dynamic extraction, validation | Next |
-| 4 | Storage settings, encryption of files, folders, retention and deletion | Planned |
+| 3 | Classification, schema registry/discovery, dynamic extraction, validation | **Done** (2026-11-22) |
+| 4 | Storage settings, encryption of files, folders, retention and deletion | Next |
 | 5 | Vector indexing (Qdrant), semantic search, authenticated retrieval | Planned |
 | 6 | Full dashboard: documents, schemas, analytics, audit, monitoring | Planned |
 | 7 | Security hardening, load/failure tests, production deployment, docs review | Planned |
@@ -28,10 +28,25 @@
 - 125 tests passing on SQLite and PostgreSQL (91% coverage); end-to-end check with real Redis,
   ARQ worker and Tesseract.
 
+## Phase 3 summary
+
+- Structured JSON completion for Anthropic (Messages API `output_config.format`), OpenAI
+  (strict `json_schema`), OpenAI-compatible (falls back to `json_object`), Gemini
+  (`responseSchema`) and Ollama (`format`), with one retry on 429/5xx and on malformed output.
+- Schema registry (`extraction_schemas`) with 12 built-in approved schemas, admin versions,
+  approval/deactivation, and AI-proposed schemas for documents that fit no category.
+- Classification with a per-project confidence threshold (`unknown` + review below it).
+- Extraction in `standard`, `custom` or `both` modes: per-field value, raw value, confidence,
+  page, verbatim evidence; deterministic normalization; evidence check against the text.
+- Results encrypted at rest in `extractions`; `GET /documents/{id}/extraction`; token usage
+  counted per project; dashboard **Schemas** pages; Test console shows classification and fields.
+- 187 tests passing on SQLite and PostgreSQL (92% coverage).
+
 ## Open decisions
 
 - Production host / cloud and domain (affects TLS, storage and KMS choice).
-- First LLM provider and model to test Phase 3 with.
+- First real LLM provider/model to validate Phase 3 with on sample documents (the tests use a
+  scripted provider; `live_provider` tests are opt-in).
 - Whether multiple admin roles are needed (Phase 6).
 - MinIO now uses `chainguard/minio:latest` behind the `storage` compose profile; pin a digest
   before production.

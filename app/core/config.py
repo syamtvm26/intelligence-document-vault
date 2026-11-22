@@ -61,6 +61,11 @@ class Settings(BaseSettings):
 
     llm_test_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
 
+    # Phase 3: classification and extraction
+    llm_timeout_seconds: float = Field(default=90.0, gt=0, le=600)
+    llm_max_input_chars: int = Field(default=60000, ge=2000, le=1_000_000)
+    classification_input_chars: int = Field(default=12000, ge=1000, le=200_000)
+
     @field_validator("master_key")
     @classmethod
     def _master_key_is_32_bytes(cls, v: str) -> str:

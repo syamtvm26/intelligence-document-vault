@@ -1,5 +1,5 @@
-"""Document intake and the processing pipeline (Phase 2 stages: validation, text + OCR,
-readability). Classification and extraction plug in after ``readability`` in Phase 3."""
+"""Document intake and the processing pipeline: validation, text + OCR, readability
+(Phase 2), then classification, schema discovery and field extraction (Phase 3)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
 
+import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -41,6 +42,8 @@ class PipelineOutcome:
     readability: ReadabilityResult | None = None
     stages: list[dict[str, Any]] = field(default_factory=list)
     stored: dict[str, bool] = field(default_factory=dict)
+    classification: dict[str, Any] | None = None
+    extraction: dict[str, Any] | None = None
 
 
 def parse_extract_fields(raw: str | None) -> list[str]:
@@ -200,12 +203,14 @@ class ProcessingService:
     """Runs the pipeline for one document. Safe to call from the API (sync) or the worker."""
 
     def __init__(self, sessionmaker: async_sessionmaker[AsyncSession], settings: Settings,
-                 keys: KeyProvider, storage: LocalObjectStorage, ocr: OCREngine | None) -> None:
+                 keys: KeyProvider, storage: LocalObjectStorage, ocr: OCREngine | None,
+                 llm_transport: httpx.AsyncBaseTransport | None = None) -> None:
         self.sm = sessionmaker
         self.settings = settings
         self.keys = keys
         self.storage = storage
         self.ocr = ocr
+        self.llm_transport = llm_transport
 
     async def run(self, document_id: str) -> PipelineOutcome:
         async with self.sm() as s:
@@ -305,11 +310,47 @@ class ProcessingService:
             await self.storage.put(key, blob, "application/json")
             doc.text_storage_key = key
 
+        tokens = 0
+        if result.is_readable:
+            tokens = await self._intelligence(s, doc, opts, result, outcome)
+        else:
+            for name, enabled in (("classification", opts.enable_classification),
+                                  ("extraction", opts.enable_extraction)):
+                if enabled:
+                    self._stage(s, doc, outcome, name, "skipped", 0, error="NOT_READABLE")
+
         period = time.strftime("%Y-%m", time.gmtime())
         usage = await s.scalar(select(UsageCounter).where(
             UsageCounter.project_id == doc.project_id, UsageCounter.period == period))
         if usage is not None:
             usage.pages += report.page_count or 0
+            usage.llm_tokens += tokens
+
+    async def _intelligence(self, s: AsyncSession, doc: Document, opts: ProjectSettings,
+                            result: ReadabilityResult, outcome: PipelineOutcome) -> int:
+        from app.services.intelligence import IntelligenceService
+
+        def stage(name: str, status: str, ms: int, error: str | None = None, **details: Any):
+            self._stage(s, doc, outcome, name, status, ms, error=error, **details)
+
+        pages = [(p.page_no, p.text) for p in result.pages if p.text]
+        try:
+            intel = await IntelligenceService(self.settings, self.keys, self.llm_transport).run(
+                s, doc, opts, pages, stage)
+        except Exception:   # never lose the validation/OCR result because of an LLM-stage bug
+            log.exception("intelligence stage failed",
+                          extra={"extra_fields": {"document": doc.id}})
+            stage("extraction", "failed", 0, error="INTELLIGENCE_ERROR")
+            return 0
+        outcome.classification, outcome.extraction = intel.classification, intel.extraction
+        doc.classification = intel.classification or {}
+        ext = intel.extraction
+        if ext is not None:
+            summary = {k: ext.get(k) for k in ("status", "error_code", "message", "mode",
+                                               "review_required") if ext.get(k) is not None}
+            doc.validation = {**doc.validation, "extraction": {**summary,
+                                                               "stored": intel.stored}}
+        return intel.tokens
 
     async def _cleanup(self, doc: Document, outcome: PipelineOutcome) -> None:
         """Delete the temporary original unless the project stores originals."""

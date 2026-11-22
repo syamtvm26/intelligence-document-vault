@@ -9,10 +9,11 @@ from fastapi.responses import JSONResponse
 
 from app.api.deps import DbDep, ProjectDep, StateDep, client_ip
 from app.api.envelope import ok
-from app.api.schemas import DocumentOut, DocumentStatusOut, Envelope, Page
-from app.core.errors import AppError
+from app.api.schemas import DocumentOut, DocumentStatusOut, Envelope, ExtractionOut, Page
+from app.core.errors import AppError, NotFound
 from app.domain.enums import DocumentStatus
 from app.services.audit import Actor
+from app.services.intelligence import load_extraction
 from app.services.processing import DocumentService, parse_extract_fields, parse_overrides
 from app.services.serializers import document_payload, status_payload
 
@@ -39,12 +40,13 @@ def _svc(db, state) -> DocumentService:
 
 @router.post(
     "/upload", response_model=Envelope[DocumentOut], status_code=201,
-    summary="Upload a PDF for validation, text extraction and OCR",
+    summary="Upload a PDF: validate, OCR, classify and extract fields",
     description=(
         "Multipart form. Small files are processed immediately (201 with results); larger files, "
         "or `processing=async`, return 202 with the document ID. Poll `/status` until "
-        "`processing_status` is `completed` or `failed`. Classification and extraction results "
-        "are added in Phase 3 and are `null` until then."),
+        "`processing_status` is `completed` or `failed`, then read the document or "
+        "`/extraction`. `classification` and `extracted_data` are filled when the project has "
+        "an LLM provider; otherwise they report `LLM_NOT_CONFIGURED`."),
     responses={202: {"description": "Accepted for background processing"},
                413: {"description": "File too large"}},
 )
@@ -77,7 +79,8 @@ async def upload(
         processing == "auto" and len(data) <= state.settings.sync_max_mb * 1048576)
     if run_sync:
         outcome = await state.processing().run(doc.id)
-        return JSONResponse(ok(await document_payload(svc, outcome.document)), status_code=201)
+        return JSONResponse(ok(await document_payload(svc, outcome.document, outcome.extraction)),
+                            status_code=201)
     await state.queue.enqueue_processing(doc.id)
     return JSONResponse(ok(await document_payload(svc, doc)), status_code=202)
 
@@ -97,6 +100,24 @@ async def list_documents(ctx: ProjectDep, state: StateDep, db: DbDep,
 async def get_document(document_id: str, ctx: ProjectDep, state: StateDep, db: DbDep) -> dict:
     svc = _svc(db, state)
     return ok(await document_payload(svc, await svc.get(ctx.project_id, document_id)))
+
+
+@router.get("/{document_id}/extraction", response_model=Envelope[ExtractionOut],
+            summary="Classification-driven field extraction result",
+            responses={404: {"description": "Unknown document, or no stored extraction "
+                                            "(EXTRACTION_NOT_FOUND)"}})
+async def get_extraction(document_id: str, ctx: ProjectDep, state: StateDep, db: DbDep) -> dict:
+    doc = await _svc(db, state).get(ctx.project_id, document_id)
+    data = await load_extraction(db, state.keys, doc.id)
+    if data is None:
+        summary = (doc.validation or {}).get("extraction") or {}
+        raise NotFound("No stored extraction for this document"
+                       + (f" ({summary['error_code']})" if summary.get("error_code") else
+                          " (the project may not store extraction results)"
+                          if summary.get("status") == "completed" else ""),
+                       code="EXTRACTION_NOT_FOUND")
+    data.pop("provider_id", None)
+    return ok(data)
 
 
 @router.get("/{document_id}/status", response_model=Envelope[DocumentStatusOut],

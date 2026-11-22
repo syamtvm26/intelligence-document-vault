@@ -14,7 +14,15 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.envelope import error_body
 from app.api.state import AppState
-from app.api.v1 import admin_auth, admin_llm, admin_projects, client, documents, health
+from app.api.v1 import (
+    admin_auth,
+    admin_llm,
+    admin_projects,
+    admin_schemas,
+    client,
+    documents,
+    health,
+)
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError, RateLimited
 from app.core.kv import build_kv
@@ -60,6 +68,19 @@ def build_state(settings: Settings) -> AppState:
     return state
 
 
+async def _seed_schemas(state: AppState) -> None:
+    """Insert built-in extraction schemas if missing. Never blocks startup on failure
+    (e.g. migrations not applied yet); the pipeline seeds lazily as well."""
+    from app.services.schemas import SchemaRegistry
+
+    try:
+        async with state.sessionmaker() as s:
+            if await SchemaRegistry(s).ensure_builtins():
+                await s.commit()
+    except Exception:
+        log.warning("built-in schema seeding skipped", exc_info=True)
+
+
 def create_app(settings: Settings | None = None, state: AppState | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.debug)
@@ -67,6 +88,8 @@ def create_app(settings: Settings | None = None, state: AppState | None = None) 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.dv = state or build_state(settings)
+        if state is None:
+            await _seed_schemas(app.state.dv)
         log.info("startup", extra={"extra_fields": {"env": settings.env}})
         yield
         if state is None:
@@ -84,6 +107,8 @@ def create_app(settings: Settings | None = None, state: AppState | None = None) 
             {"name": "admin: auth", "description": "Admin session login"},
             {"name": "admin: projects", "description": "Projects and API keys"},
             {"name": "admin: LLM providers", "description": "LLM connections chosen by admins"},
+            {"name": "admin: extraction schemas",
+             "description": "Versioned field definitions per document category"},
             {"name": "admin: audit", "description": "Audit trail"},
             {"name": "health", "description": "Probes"},
         ],
@@ -115,7 +140,8 @@ def create_app(settings: Settings | None = None, state: AppState | None = None) 
         return JSONResponse(error_body("INTERNAL_ERROR", "An unexpected error occurred"),
                             status_code=500)
 
-    for module in (health, client, documents, admin_auth, admin_projects, admin_llm):
+    for module in (health, client, documents, admin_auth, admin_projects, admin_llm,
+                   admin_schemas):
         app.include_router(module.router)
     app.include_router(dashboard.router)
     static_dir = Path(__file__).parent / "dashboard" / "static"

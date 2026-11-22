@@ -14,3 +14,8 @@ body { background: #f6f7f9; }
 .read-readable { background: #198754; } .read-partially_readable, .read-ocr_required { background: #fd7e14; }
 .read-unreadable, .read-invalid { background: #dc3545; } .read-none { background: #6c757d; }
 .text-preview { white-space: pre-wrap; max-height: 320px; overflow-y: auto; font-size: .85rem; margin: 0; }
+.src-builtin { background: #6c757d; } .src-ai { background: #6f42c1; } .src-admin { background: #0d6efd; }
+.schema-approved { background: #198754; } .schema-proposed { background: #fd7e14; } .schema-inactive { background: #6c757d; }
+.stage-passed { background: #198754; } .stage-failed { background: #dc3545; } .stage-skipped { background: #6c757d; }
+meter.conf { width: 64px; height: 8px; vertical-align: middle; }
+.evidence { font-size: .8rem; color: #6c757d; max-width: 360px; }

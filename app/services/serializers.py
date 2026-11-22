@@ -15,12 +15,44 @@ def status_payload(doc: Document) -> dict[str, Any]:
         "document_id": doc.id, "filename": doc.original_filename,
         "processing_status": doc.status, "is_valid": doc.is_valid,
         "readability": doc.readability, "validation_code": doc.validation_code,
-        "page_count": doc.page_count, "error_code": doc.error_code,
+        "page_count": doc.page_count, "document_type": doc.document_type, "error_code": doc.error_code,
         "created_at": _iso(doc.created_at), "completed_at": _iso(doc.completed_at),
     }
 
 
-async def document_payload(svc: DocumentService, doc: Document) -> dict[str, Any]:
+def classification_payload(doc: Document) -> dict[str, Any] | None:
+    data = doc.classification or {}
+    if not data:
+        return None
+    keys = ("status", "category", "suggested_category", "subtype", "confidence", "alternatives",
+            "language", "reason", "review_required", "error_code", "message", "provider",
+            "model")
+    return {k: data[k] for k in keys if k in data}
+
+
+async def extraction_payload(svc: DocumentService, doc: Document,
+                             transient: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Stored result, else the in-memory one from this request (store_extraction off),
+    else the status summary recorded on the document."""
+    from app.services.intelligence import load_extraction
+
+    stored = await load_extraction(svc.s, svc.keys, doc.id)
+    if stored is not None:
+        return _public_extraction(stored)
+    if transient is not None:
+        return _public_extraction({**transient, "stored": False})
+    summary = (doc.validation or {}).get("extraction")
+    return dict(summary) if summary else None
+
+
+def _public_extraction(data: dict[str, Any]) -> dict[str, Any]:
+    data = dict(data)
+    data.pop("provider_id", None)
+    return data
+
+
+async def document_payload(svc: DocumentService, doc: Document,
+                           transient_extraction: dict[str, Any] | None = None) -> dict[str, Any]:
     report = (doc.validation or {}).get("report") or {}
     readability = (doc.validation or {}).get("readability") or {}
     pages = await svc.pages(doc.id)
@@ -50,8 +82,9 @@ async def document_payload(svc: DocumentService, doc: Document) -> dict[str, Any
                    "is_blank": p.is_blank, "text_chars": p.text_chars,
                    "ocr_confidence": p.ocr_confidence, "quality_score": p.quality_score,
                    "readable": p.readable, "note": p.note} for p in pages],
-        "classification": None,      # Phase 3
-        "extracted_data": None,      # Phase 3
+        "document_type": doc.document_type,
+        "classification": classification_payload(doc),
+        "extracted_data": await extraction_payload(svc, doc, transient_extraction),
         "extraction_mode": doc.extraction_mode,
         "extract_fields": doc.extract_fields or [],
         "stored": {"original": bool(doc.original_storage_key), "text": bool(doc.text_storage_key)},

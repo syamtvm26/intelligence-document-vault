@@ -68,8 +68,8 @@ strings (`adm_`, `prj_`, `key_`, `llm_`). JSON columns are `JSONB` on Postgres.
 `original_filename`, `content_type`, `size_bytes`, `sha256`, `idempotency_key` (unique per
 project), `status` (`received`/`processing`/`completed`/`failed`), `page_count`, `is_valid`,
 `readability`, `validation_code`, `validation` jsonb (checks, warnings, readability verdict),
-`ocr_used`, `quality_score`, `text_chars`, `document_type` + `classification_confidence`
-(Phase 3), `extraction_mode`, `extract_fields` jsonb, `options` jsonb (effective settings snapshot),
+`ocr_used`, `quality_score`, `text_chars`, `document_type` + `classification_confidence` +
+`classification` jsonb (Phase 3; no personal data), `extraction_mode`, `extract_fields` jsonb, `options` jsonb (effective settings snapshot),
 `original_storage_key`, `text_storage_key`, `error_code`, `error_message`, `processing_ms`,
 `completed_at`, `retention_until`, timestamps. Index on (`project_id`, `created_at`).
 
@@ -82,6 +82,21 @@ project), `status` (`received`/`processing`/`completed`/`failed`), `page_count`,
 `document_id` FK (cascade), `stage`, `status`, `attempts`, `error_code`, `started_at`,
 `duration_ms`, `details` jsonb.
 
+## Phase 3 tables
+
+### extraction_schemas
+`id` (`sch_…`), `category` (snake_case), `version` (unique with category), `label`,
+`description`, `fields` jsonb (`[{name, type, description, required}]`), `status`
+(`proposed`/`approved`/`inactive`; one approved version per category), `source`
+(`builtin`/`ai`/`admin`), `proposed_by_model`, `example_document_id`, `approved_by`,
+`approved_at`, timestamps. Index on (`category`, `status`). Built-ins are seeded at startup.
+
+### extractions
+`id` (`ext_…`), `document_id` FK (cascade, unique), `project_id`, `schema_id`,
+`schema_category`, `schema_version`, `mode`, `payload` (result JSON; AES-256-GCM with context
+`extraction:{document_id}` when `encrypted`), `encrypted`, `provider_id`, `model`,
+`input_tokens`, `output_tokens`, `review_required`, `created_at`.
+
 ## Relationships
 
 ```
@@ -89,11 +104,11 @@ projects 1─* api_keys
 projects 1─* usage_counters
 projects 1─* documents 1─* document_pages
                        1─* processing_jobs
+                       1─1 extractions *─1 extraction_schemas (by id, no FK: versions are history)
 projects *─1 llm_providers   (via settings.llm_provider_id; delete blocked while referenced)
 audit_logs ─ references actors/projects by id (no FK, append-only history)
 ```
 
 ## Planned (later phases)
 
-`extraction_schemas`, `extractions`
-(Phase 3) · `folders` (Phase 4) · `vector_chunks` (Phase 5).
+`folders` (Phase 4) · `vector_chunks` (Phase 5).

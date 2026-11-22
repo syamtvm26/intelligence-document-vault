@@ -33,4 +33,5 @@ class AppState:
         from app.services.processing import ProcessingService
 
         return ProcessingService(self.sessionmaker, self.settings, self.keys,
-                                 self.storage, self.ocr)  # type: ignore[arg-type]
+                                 self.storage, self.ocr,  # type: ignore[arg-type]
+                                 llm_transport=self.llm_transport)

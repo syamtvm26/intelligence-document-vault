@@ -392,23 +392,30 @@ async def provider_test(provider_id: str, request: Request, state: StateDep, db:
 
 
 # ---------------- test console ----------------
-CONSOLE_OVERRIDES = ["enable_ocr", "store_original", "store_text"]
+CONSOLE_OVERRIDES = ["enable_ocr", "store_original", "store_text", "enable_classification",
+                     "enable_extraction", "store_extraction"]
+
+
+async def _console_ctx(state, db, s, *, error: str | None = None,
+                       recent: bool = True) -> dict[str, Any]:
+    from app.infrastructure.db.models import Document
+
+    projects = [p for p in await ProjectRepository(db).list(limit=500, cursor=None)
+                if p.status == ProjectStatus.ACTIVE]
+    providers = [p for p in await LLMProviderRepository(db).list() if p.is_active]
+    rows = (await db.scalars(select(Document).where(Document.source == "console")
+                             .order_by(Document.id.desc()).limit(15))).all() if recent else []
+    return {"s": s, "projects": projects, "recent": rows,
+            "names": {p.id: p.name for p in projects}, "result": None, "providers": providers,
+            "default_provider": next((p for p in providers if p.is_default), None),
+            "ocr_ready": state.ocr is not None, "error": error,
+            "max_mb": state.settings.max_upload_mb}
 
 
 @router.get("/console", response_class=HTMLResponse)
 async def console_page(request: Request, state: StateDep, db: DbDep,
                        s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
-    from app.infrastructure.db.models import Document
-
-    projects = [p for p in await ProjectRepository(db).list(limit=500, cursor=None)
-                if p.status == ProjectStatus.ACTIVE]
-    recent = (await db.scalars(select(Document).where(Document.source == "console")
-                               .order_by(Document.id.desc()).limit(15))).all()
-    names = {p.id: p.name for p in projects}
-    return render(request, "console.html", {
-        "s": s, "projects": projects, "recent": recent, "names": names, "result": None,
-        "ocr_ready": state.ocr is not None, "error": None,
-        "max_mb": state.settings.max_upload_mb})
+    return render(request, "console.html", await _console_ctx(state, db, s))
 
 
 @router.post("/console", response_class=HTMLResponse)
@@ -429,15 +436,17 @@ async def console_run(request: Request, state: StateDep, db: DbDep,
     elif upload is None or not hasattr(upload, "read"):
         error = "Choose a PDF file"
     if error:
-        return render(request, "console.html", {
-            "s": s, "projects": [], "recent": [], "names": {}, "result": None,
-            "ocr_ready": state.ocr is not None, "error": error,
-            "max_mb": state.settings.max_upload_mb}, 422)
+        return render(request, "console.html", await _console_ctx(state, db, s, error=error), 422)
 
     ctx = ProjectContext(project_id=project.id, project_name=project.name, key_id="console",
                          settings=ProjectSettings.model_validate(project.settings),
                          allowed_overrides=list(project.allowed_overrides or []))
-    overrides = {k: form.get(k) == "on" for k in CONSOLE_OVERRIDES}
+    overrides: dict[str, Any] = {k: form.get(k) == "on" for k in CONSOLE_OVERRIDES}
+    if form.get("llm_provider_id"):
+        provider = await LLMProviderRepository(db).get(str(form.get("llm_provider_id")))
+        if provider is None or not provider.is_active:
+            return await _console_error(request, state, db, s, "Choose an active LLM provider")
+        overrides["llm_provider_id"] = provider.id
     svc = DocumentService(db, state.settings, state.keys, state.storage)
     try:
         effective = svc.effective_settings(ctx, overrides, admin=True)
@@ -453,21 +462,122 @@ async def console_run(request: Request, state: StateDep, db: DbDep,
         await db.rollback()
         return await _console_error(request, state, db, s, exc.message)
     outcome = await state.processing().run(doc.id)
-    payload = await document_payload(svc, outcome.document)
+    payload = await document_payload(svc, outcome.document, outcome.extraction)
     texts = {p.page_no: p.text[:3000] for p in (outcome.readability.pages
                                                if outcome.readability else [])}
     return render(request, "console_result.html", {
         "s": s, "project": project, "doc": payload, "texts": texts,
-        "effective": effective, "stored": outcome.stored})
+        "effective": effective, "stored": outcome.stored,
+        "cls": payload.get("classification"), "ext": payload.get("extracted_data")})
 
 
 async def _console_error(request, state, db, s, message: str) -> HTMLResponse:
-    projects = [p for p in await ProjectRepository(db).list(limit=500, cursor=None)
-                if p.status == ProjectStatus.ACTIVE]
-    return render(request, "console.html", {
-        "s": s, "projects": projects, "recent": [], "names": {}, "result": None,
-        "ocr_ready": state.ocr is not None, "error": message,
-        "max_mb": state.settings.max_upload_mb}, 422)
+    return render(request, "console.html",
+                  await _console_ctx(state, db, s, error=message, recent=False), 422)
+
+
+# ---------------- extraction schemas ----------------
+SCHEMA_FIELD_TYPES = ["string", "text", "date", "number", "currency", "email", "phone",
+                      "address", "boolean", "list"]
+
+
+@router.get("/schemas", response_class=HTMLResponse)
+async def schemas_list(request: Request, db: DbDep,
+                       s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    from app.services.schemas import SchemaRegistry
+
+    reg = SchemaRegistry(db)
+    if await reg.ensure_builtins():
+        await db.commit()
+    rows = await reg.list()
+    return render(request, "schemas/list.html", {
+        "s": s, "proposed": [r for r in rows if r.status == "proposed"],
+        "approved": [r for r in rows if r.status == "approved"],
+        "inactive": [r for r in rows if r.status == "inactive"],
+        "msg": request.query_params.get("msg")})
+
+
+def _schema_form_ctx(s, *, base=None, error=None, values=None) -> dict[str, Any]:
+    import json
+
+    fields = (values or {}).get("fields_json") or json.dumps(
+        base.fields if base else [{"name": "field_name", "type": "string",
+                                   "description": "", "required": False}], indent=2)
+    return {"s": s, "base": base, "error": error, "types": SCHEMA_FIELD_TYPES,
+            "values": {"category": (values or {}).get("category") or (base.category if base
+                                                                       else ""),
+                       "label": (values or {}).get("label") or (base.label if base else ""),
+                       "description": (values or {}).get("description")
+                       or ((base.description or "") if base else ""),
+                       "fields_json": fields}}
+
+
+@router.get("/schemas/new", response_class=HTMLResponse)
+async def schema_new(request: Request, db: DbDep,
+                     s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    from app.services.schemas import SchemaRegistry
+
+    base = None
+    if request.query_params.get("from"):
+        base = await SchemaRegistry(db).get(request.query_params["from"])
+    return render(request, "schemas/form.html", _schema_form_ctx(s, base=base))
+
+
+@router.post("/schemas/new")
+async def schema_create(request: Request, db: DbDep,
+                        s: AdminSession = Depends(dashboard_session)) -> Response:
+    import json
+
+    from app.services.schemas import SchemaRegistry
+
+    await check_csrf(request, s)
+    form = await request.form()
+    values = {k: str(form.get(k) or "") for k in ("category", "label", "description",
+                                                  "fields_json")}
+    try:
+        try:
+            fields = json.loads(values["fields_json"])
+        except json.JSONDecodeError as exc:
+            raise AppError(f"Fields must be valid JSON ({exc.msg} at line {exc.lineno})",
+                           code="SCHEMA_INVALID", status_code=422) from exc
+        row = await SchemaRegistry(db).create_version(
+            actor(request, s), category=values["category"], label=values["label"],
+            description=values["description"], fields=fields, approve=form.get("approve") == "on")
+        await db.commit()
+    except AppError as exc:
+        await db.rollback()
+        return render(request, "schemas/form.html",
+                      _schema_form_ctx(s, error=exc.message, values=values), 422)
+    return back(f"/admin/schemas/{row.id}", f"Saved {row.category} v{row.version}")
+
+
+@router.get("/schemas/{schema_id}", response_class=HTMLResponse)
+async def schema_detail(schema_id: str, request: Request, db: DbDep,
+                        s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    from app.services.schemas import SchemaRegistry
+
+    reg = SchemaRegistry(db)
+    row = await reg.get(schema_id)
+    return render(request, "schemas/detail.html", {
+        "s": s, "sc": row, "versions": await reg.list(category=row.category),
+        "msg": request.query_params.get("msg")})
+
+
+@router.post("/schemas/{schema_id}/{action}")
+async def schema_action(schema_id: str, action: str, request: Request, db: DbDep,
+                        s: AdminSession = Depends(dashboard_session)) -> Response:
+    from app.services.schemas import SchemaRegistry
+
+    await check_csrf(request, s)
+    reg = SchemaRegistry(db)
+    if action == "approve":
+        row = await reg.approve(actor(request, s), schema_id)
+    elif action == "deactivate":
+        row = await reg.deactivate(actor(request, s), schema_id)
+    else:
+        raise AppError("Unknown action", code="NOT_FOUND", status_code=404)
+    await db.commit()
+    return back(f"/admin/schemas/{row.id}", f"{row.category} v{row.version} is now {row.status}")
 
 
 # ---------------- audit ----------------

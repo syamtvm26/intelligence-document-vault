@@ -24,11 +24,71 @@
 <div class="list-group mb-4">
   <div class="list-group-item"><span class="badge bg-success me-2">done</span><strong>Upload</strong> <span class="text-secondary small ms-2">settings: OCR {{ "on" if effective.enable_ocr else "off" }}, keep original {{ "yes" if effective.store_original else "no" }}, keep text {{ "yes" if effective.store_text else "no" }}, encrypt {{ "yes" if effective.encrypt_at_rest else "no" }}</span></div>
   {% for st in doc.stages %}
-  <div class="list-group-item"><span class="badge {{ 'bg-success' if st.status == 'passed' else 'bg-danger' }} me-2">{{ st.status }}</span><strong>{{ st.stage.replace("_", " ").capitalize() }}</strong>
+  <div class="list-group-item"><span class="badge stage-{{ st.status }} me-2">{{ st.status }}</span><strong>{{ st.stage.replace("_", " ").capitalize() }}</strong>
     <span class="text-secondary small ms-2">{{ st.duration_ms }} ms{% if st.error_code %} · {{ st.error_code }}{% endif %}</span></div>
   {% endfor %}
-  <div class="list-group-item text-secondary"><span class="badge bg-secondary me-2">Phase 3</span>Classification and field extraction{% if doc.extract_fields %} (requested: {{ doc.extract_fields | join(", ") }}){% endif %}</div>
-  <div class="list-group-item"><span class="badge bg-info me-2">storage</span>Original PDF {{ "kept (encrypted)" if stored.original and effective.encrypt_at_rest else ("kept" if stored.original else "deleted after processing") }} · text {{ "kept" if stored.text else "not kept" }} · metadata and page diagnostics saved</div>
+  <div class="list-group-item"><span class="badge bg-info me-2">storage</span>Original PDF {{ "kept (encrypted)" if stored.original and effective.encrypt_at_rest else ("kept" if stored.original else "deleted after processing") }} · text {{ "kept" if stored.text else "not kept" }} · extraction {{ ("kept" ~ (" (encrypted)" if effective.encrypt_at_rest else "")) if ext and ext.stored else "not kept" }} · metadata and page diagnostics saved</div>
+</div>
+
+{% macro meter(c) %}<meter class="conf" min="0" max="1" low="0.5" high="0.8" optimum="1" value="{{ c or 0 }}"></meter> <span class="small">{{ ((c or 0) * 100) | round | int }}%</span>{% endmacro %}
+{% macro field_rows(fields) %}
+  {% for name, f in fields.items() %}
+  <tr class="{{ '' if f.status == 'found' else 'text-secondary' }}">
+    <td><code>{{ name }}</code><div class="small text-secondary">{{ f.type }}</div></td>
+    <td>{% if f.status == "found" %}<strong>{% if f.value is iterable and f.value is not string %}{{ f.value | join(", ") }}{% else %}{{ f.value }}{% endif %}</strong>{% if f.currency %} {{ f.currency }}{% endif %}
+        {% if f.raw and f.raw != (f.value | string) %}<div class="small text-secondary">as written: {{ f.raw }}</div>{% endif %}
+      {% else %}<span class="fst-italic">not found</span>{% endif %}</td>
+    <td>{% if f.status == "found" %}{{ meter(f.confidence) }}{% endif %}</td>
+    <td>{{ f.page or "" }}</td>
+    <td class="evidence">{{ f.evidence or "" }}{% for w in f.warnings %}<div class="text-warning-emphasis"><i class="bi bi-exclamation-triangle"></i> {{ w.replace("_", " ") }}</div>{% endfor %}</td>
+  </tr>
+  {% endfor %}
+{% endmacro %}
+
+<div class="row g-4 mb-4">
+<div class="col-lg-4">
+<h2 class="h5">Classification</h2>
+<div class="card"><div class="card-body">
+{% if not cls %}<p class="text-secondary mb-0">Not run{% if v.readability not in ("readable", "partially_readable") %} (the document is not readable){% endif %}.</p>
+{% elif cls.status != "completed" %}
+  <p class="mb-1"><span class="badge stage-{{ 'skipped' if cls.status == 'skipped' else 'failed' }}">{{ cls.status }}</span> <code>{{ cls.error_code }}</code></p>
+  <p class="small mb-0">{{ cls.message }}{% if cls.error_code == "LLM_NOT_CONFIGURED" %} <a href="/admin/providers/new">Add a provider</a>.{% endif %}</p>
+{% else %}
+  <div class="fs-4 fw-semibold">{{ cls.category.replace("_", " ") }}{% if cls.subtype %} <span class="fs-6 text-secondary">· {{ cls.subtype }}</span>{% endif %}</div>
+  {% if cls.category == "unknown" %}<div class="small">closest match: <code>{{ cls.suggested_category }}</code> (below the project's confidence threshold of {{ effective.classification_min_confidence }})</div>{% endif %}
+  <div class="my-2">{{ meter(cls.confidence) }}</div>
+  {% if cls.review_required %}<span class="badge bg-warning text-dark mb-2">review required</span>{% endif %}
+  <p class="small mb-2">{{ cls.reason }}</p>
+  {% if cls.alternatives %}<div class="small text-secondary">Alternatives: {% for a in cls.alternatives %}{{ a.category }} ({{ (a.confidence * 100) | round | int }}%){{ ", " if not loop.last }}{% endfor %}</div>{% endif %}
+  <div class="small text-secondary mt-2">{{ cls.provider }} · <code>{{ cls.model }}</code>{% if cls.language %} · language {{ cls.language }}{% endif %}</div>
+{% endif %}
+</div></div>
+</div>
+<div class="col-lg-8">
+<h2 class="h5">Extracted fields</h2>
+<div class="card"><div class="card-body">
+{% if not ext %}<p class="text-secondary mb-0">Not run.</p>
+{% elif ext.status != "completed" %}
+  <p class="mb-1"><span class="badge stage-{{ 'skipped' if ext.status == 'skipped' else 'failed' }}">{{ ext.status }}</span> <code>{{ ext.error_code }}</code></p>
+  <p class="small mb-0">{{ ext.message }}</p>
+  {% for w in ext.warnings or [] %}<div class="small text-warning-emphasis"><i class="bi bi-exclamation-triangle"></i> {{ w }}</div>{% endfor %}
+{% else %}
+  <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+    <span class="badge bg-secondary">mode: {{ ext.mode }}</span>
+    {% if ext.schema %}<a class="badge schema-{{ ext.schema.status }} text-decoration-none" href="/admin/schemas/{{ ext.schema.id }}">schema: {{ ext.schema.category }} v{{ ext.schema.version }} ({{ ext.schema.status }})</a>{% endif %}
+    {% if ext.review_required %}<span class="badge bg-warning text-dark">review required</span>{% else %}<span class="badge bg-success">no review needed</span>{% endif %}
+    <span class="small text-secondary ms-auto">{{ ext.tokens.input + ext.tokens.output }} tokens · {{ ext.model }}</span>
+  </div>
+  {% for w in ext.warnings %}<div class="small text-warning-emphasis"><i class="bi bi-exclamation-triangle"></i> {{ w }}</div>{% endfor %}
+  <div class="table-responsive mt-2"><table class="table table-sm align-middle mb-0">
+    <thead><tr><th>Field</th><th>Value</th><th>Confidence</th><th>Page</th><th>Evidence</th></tr></thead>
+    <tbody>
+    {% if ext.standard %}<tr class="table-light"><td colspan="5" class="small fw-semibold">Standard fields ({{ ext.schema.label }})</td></tr>{{ field_rows(ext.standard) }}{% endif %}
+    {% if ext.custom %}<tr class="table-light"><td colspan="5" class="small fw-semibold">Custom fields</td></tr>{{ field_rows(ext.custom) }}{% endif %}
+    </tbody></table></div>
+{% endif %}
+</div></div>
+</div>
 </div>
 
 <div class="row g-4">

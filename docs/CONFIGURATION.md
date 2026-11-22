@@ -31,6 +31,9 @@ validated at startup; missing secrets stop the app with a message naming the var
 | `DV_S3_ENDPOINT_URL`, `DV_S3_BUCKET`, `DV_S3_ACCESS_KEY`, `DV_S3_SECRET_KEY` | MinIO | Phase 2/4 |
 | `DV_QDRANT_URL` | `http://localhost:6333` | Phase 5 |
 | `DV_LLM_TEST_TIMEOUT_SECONDS` | `15` | Connection-test timeout |
+| `DV_LLM_TIMEOUT_SECONDS` | `90` | Per-call timeout for classification/extraction (a provider's `timeout_seconds` param overrides it) |
+| `DV_LLM_MAX_INPUT_CHARS` | `60000` | Document text sent for extraction; longer text is truncated and flagged |
+| `DV_CLASSIFICATION_INPUT_CHARS` | `12000` | Document text sent for classification |
 | `DV_FORWARDED_ALLOW_IPS` | `127.0.0.1` | Reverse proxy IPs trusted for `X-Forwarded-*` (container) |
 
 Generate secrets: `python -m app.cli generate-secrets`.

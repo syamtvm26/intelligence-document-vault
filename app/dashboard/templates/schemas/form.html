@@ -1,0 +1,21 @@
+{% extends "base.html" %}{% block title %}{{ "New version" if base else "New schema" }}{% endblock %}
+{% block content %}
+<h1 class="h3">{{ ("New version of " ~ base.label) if base else "New schema" }}</h1>
+{% if error %}<div class="alert alert-danger">{{ error }}</div>{% endif %}
+<form method="post" action="/admin/schemas/new" class="card"><div class="card-body">
+  <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
+  <div class="row g-3 mb-3">
+    <div class="col-md-4"><label class="form-label">Category</label>
+      <input name="category" class="form-control" value="{{ values.category }}" required pattern="[a-z][a-z0-9_]{1,59}" {% if base %}readonly{% endif %} placeholder="lease_agreement">
+      <div class="form-text">snake_case. Saving an existing category publishes a new version.</div></div>
+    <div class="col-md-8"><label class="form-label">Label</label><input name="label" class="form-control" value="{{ values.label }}" required></div>
+  </div>
+  <div class="mb-3"><label class="form-label">Description <span class="text-secondary small">(shown to the classifier, so describe what this document type is)</span></label>
+    <input name="description" class="form-control" value="{{ values.description }}"></div>
+  <div class="mb-3"><label class="form-label">Fields (JSON)</label>
+    <textarea name="fields_json" class="form-control font-monospace" rows="16" spellcheck="false">{{ values.fields_json }}</textarea>
+    <div class="form-text">A list of <code>{"name", "type", "description", "required"}</code>. Names are snake_case, up to 40 fields. Types: {{ types | join(", ") }}.</div></div>
+  <div class="form-check form-switch mb-3"><input class="form-check-input" type="checkbox" name="approve" id="approve" checked><label class="form-check-label" for="approve">Make this the active version now</label></div>
+  <button class="btn btn-primary">Save</button> <a class="btn btn-link" href="/admin/schemas">Cancel</a>
+</div></form>
+{% endblock %}

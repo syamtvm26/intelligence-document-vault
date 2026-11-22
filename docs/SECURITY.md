@@ -66,11 +66,21 @@ Losing the master key means stored provider keys and HMAC secrets must be re-ent
 - The test console runs as the chosen project with admin-only overrides for that run; its text
   preview is rendered once and not stored.
 
-## LLM safety (Phase 3 design)
+## LLM safety (Phase 3)
 
-Document text is untrusted: delimited as data, never placed in system prompts; agents have no
-tools or network/filesystem/DB access; output must validate against a strict schema; low
-confidence yields `unknown` / `review_required`.
+- Document text is untrusted: it is only ever placed in the user turn inside `<document>` tags
+  (tag look-alikes escaped), never in system prompts; system prompts tell the model to ignore
+  instructions in the content.
+- Agents have no tools and no network, filesystem or database access; the only output is JSON
+  constrained by a schema (category and field-name enums) and re-validated in code.
+- Every found value needs a verbatim evidence quote that must exist in the document text, else
+  its confidence is capped and it is flagged. Low confidence yields `unknown` / `review_required`.
+- AI-proposed schemas are validated (snake_case, allowed types, ≤ 40 fields) and never become
+  active without admin approval.
+- Extraction results are encrypted at rest (project `encrypt_at_rest`), never logged, and not
+  stored at all when `store_extraction` is off. Classification reasons are asked to avoid
+  personal data. Provider errors are reported by code without echoing keys.
+- Sampling parameters are not sent to Anthropic (current Claude models reject them).
 
 ## Logging and audit
 
