@@ -1,19 +1,19 @@
-{% extends "base.html" %}{% block title %}Extraction schemas{% endblock %}
+{% extends "base.html" %}{% block title %}Document types{% endblock %}
 {% macro rows(items) %}
 <div class="table-responsive"><table class="table align-middle">
   <thead><tr><th>Category</th><th>Label</th><th>Version</th><th>Fields</th><th>Source</th><th></th></tr></thead><tbody>
   {% for r in items %}
   <tr><td><code>{{ r.category }}</code></td><td>{{ r.label }}</td><td>v{{ r.version }}</td><td>{{ r.fields | length }}</td>
     <td><span class="badge src-{{ r.source }}">{{ r.source }}</span>{% if r.proposed_by_model %} <span class="small text-secondary">{{ r.proposed_by_model }}</span>{% endif %}</td>
-    <td class="text-end"><a class="btn btn-sm btn-outline-secondary" href="/admin/schemas/{{ r.id }}">Open</a></td></tr>
+    <td class="text-end"><a class="btn btn-sm btn-outline-secondary" href="/admin/types/{{ r.id }}">Open</a></td></tr>
   {% endfor %}
   </tbody></table></div>
 {% endmacro %}
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3">
-  <h1 class="h3 mb-0">Extraction schemas</h1><a class="btn btn-primary" href="/admin/schemas/new"><i class="bi bi-plus-lg"></i> New schema</a>
+  <h1 class="h3 mb-0">Document types</h1><a class="btn btn-primary" href="/admin/types/new"><i class="bi bi-plus-lg"></i> New document type</a>
 </div>
-<p class="text-secondary">After a document is classified, the approved schema for its category decides which standard fields are extracted. When a document fits no category, the LLM proposes a schema; it is used for that document (flagged for review) and waits here for your approval.</p>
+<p class="text-secondary">Each document type has a list of default fields that are extracted once a document is classified as that type. Teach a type new fields with <a href="/admin/train">Train document type</a>. When a document fits no type, the LLM proposes one; it is used for that document (flagged for review) and waits here for your approval.</p>
 {% if proposed %}
 <h2 class="h5 mt-4">Waiting for approval <span class="badge bg-warning text-dark">{{ proposed | length }}</span></h2>
 {{ rows(proposed) }}

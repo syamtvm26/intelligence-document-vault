@@ -1,10 +1,10 @@
-{% extends "base.html" %}{% block title %}Console result{% endblock %}
+{% extends "base.html" %}{% block title %}Training result{% endblock %}
 {% block content %}
 {% set v = doc.validation %}
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
   <div><h1 class="h3 mb-0">{{ doc.filename }}</h1>
     <span class="text-secondary small">{{ project.name }} · <code>{{ doc.document_id }}</code> · {{ (doc.size_bytes / 1048576) | round(2) }} MB · {{ doc.processing_ms }} ms</span></div>
-  <a class="btn btn-outline-primary" href="/admin/console"><i class="bi bi-arrow-repeat"></i> Test another PDF</a>
+  <a class="btn btn-outline-primary" href="/admin/train"><i class="bi bi-arrow-repeat"></i> Train with another PDF</a>
 </div>
 
 <div class="card mb-4 verdict verdict-{{ v.readability or 'failed' }}"><div class="card-body">
@@ -31,7 +31,7 @@
 </div>
 
 {% macro meter(c) %}<meter class="conf" min="0" max="1" low="0.5" high="0.8" optimum="1" value="{{ c or 0 }}"></meter> <span class="small">{{ ((c or 0) * 100) | round | int }}%</span>{% endmacro %}
-{% macro field_rows(fields) %}
+{% macro field_rows(fields, seen={}) %}
   {% for name, f in fields.items() %}
   <tr class="{{ '' if f.status == 'found' else 'text-secondary' }}">
     <td><code>{{ name }}</code><div class="small text-secondary">{{ f.type }}</div></td>
@@ -40,7 +40,7 @@
       {% else %}<span class="fst-italic">not found</span>{% endif %}</td>
     <td>{% if f.status == "found" %}{{ meter(f.confidence) }}{% endif %}</td>
     <td>{{ f.page or "" }}</td>
-    <td class="evidence">{{ f.evidence or "" }}{% for w in f.warnings %}<div class="text-warning-emphasis"><i class="bi bi-exclamation-triangle"></i> {{ w.replace("_", " ") }}</div>{% endfor %}</td>
+    <td class="evidence">{% if seen.get(name) %}<div class="text-body">seen in {{ seen[name].n }} of {{ seen[name].of }} trained</div>{% endif %}{{ f.evidence or "" }}{% for w in f.warnings %}<div class="text-warning-emphasis"><i class="bi bi-exclamation-triangle"></i> {{ w.replace("_", " ") }}</div>{% endfor %}</td>
   </tr>
   {% endfor %}
 {% endmacro %}
@@ -65,7 +65,7 @@
 </div></div>
 </div>
 <div class="col-lg-8">
-<h2 class="h5">Extracted fields</h2>
+<h2 class="h5">{% if training and not training.is_new_type %}1 · Default fields of this type{% elif training %}Fields extracted with the proposed type{% else %}Extracted fields{% endif %}</h2>
 <div class="card"><div class="card-body">
 {% if not ext %}<p class="text-secondary mb-0">Not run.</p>
 {% elif ext.status != "completed" %}
@@ -75,7 +75,7 @@
 {% else %}
   <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
     <span class="badge bg-secondary">mode: {{ ext.mode }}</span>
-    {% if ext.schema %}<a class="badge schema-{{ ext.schema.status }} text-decoration-none" href="/admin/schemas/{{ ext.schema.id }}">schema: {{ ext.schema.category }} v{{ ext.schema.version }} ({{ ext.schema.status }})</a>{% endif %}
+    {% if ext.schema %}<a class="badge schema-{{ ext.schema.status }} text-decoration-none" href="/admin/types/{{ ext.schema.id }}">type: {{ ext.schema.category }} v{{ ext.schema.version }} ({{ ext.schema.status }})</a>{% endif %}
     {% if ext.review_required %}<span class="badge bg-warning text-dark">review required</span>{% else %}<span class="badge bg-success">no review needed</span>{% endif %}
     <span class="small text-secondary ms-auto">{{ ext.tokens.input + ext.tokens.output }} tokens · {{ ext.model }}</span>
   </div>
@@ -83,13 +83,64 @@
   <div class="table-responsive mt-2"><table class="table table-sm align-middle mb-0">
     <thead><tr><th>Field</th><th>Value</th><th>Confidence</th><th>Page</th><th>Evidence</th></tr></thead>
     <tbody>
-    {% if ext.standard %}<tr class="table-light"><td colspan="5" class="small fw-semibold">Standard fields ({{ ext.schema.label }})</td></tr>{{ field_rows(ext.standard) }}{% endif %}
+    {% if ext.standard %}<tr class="table-light"><td colspan="5" class="small fw-semibold">Standard fields ({{ ext.schema.label }})</td></tr>{{ field_rows(ext.standard, training.default_seen if training else {}) }}{% endif %}
     {% if ext.custom %}<tr class="table-light"><td colspan="5" class="small fw-semibold">Custom fields</td></tr>{{ field_rows(ext.custom) }}{% endif %}
     </tbody></table></div>
 {% endif %}
 </div></div>
 </div>
 </div>
+
+{% macro candidate_table(cands, form_id) %}
+<div class="table-responsive"><table class="table table-sm align-middle mb-2">
+  <thead><tr><th><input class="form-check-input" type="checkbox" data-check-all="{{ form_id }}" aria-label="Select all"></th><th>Field</th><th>Value found</th><th>Common in this type (LLM estimate)</th><th>Seen in your training</th><th>Evidence</th></tr></thead>
+  <tbody>
+  {% for c in cands %}
+  <tr>
+    <td><input class="form-check-input" type="checkbox" name="field" form="{{ form_id }}" value='{{ c.definition | tojson }}' {% if c.preselect %}checked{% endif %} aria-label="Add {{ c.name }}"></td>
+    <td><code>{{ c.name }}</code> {% if c.custom %}<span class="badge bg-info">your field</span>{% endif %}<div class="small text-secondary">{{ c.type }}{% if c.description %} · {{ c.description }}{% endif %}</div></td>
+    <td><strong>{% if c.value is iterable and c.value is not string %}{{ c.value | join(", ") }}{% else %}{{ c.value }}{% endif %}</strong>{% if c.currency %} {{ c.currency }}{% endif %}</td>
+    <td>{% if c.prevalence is not none %}{{ meter(c.prevalence) }}{% else %}<span class="small text-secondary">n/a</span>{% endif %}</td>
+    <td class="small">{% if c.seen %}{{ c.seen.n }} of {{ c.seen.of }}{% else %}<span class="text-secondary">first document</span>{% endif %}</td>
+    <td class="evidence">{{ c.evidence or "" }}{% if c.page %} <span class="text-secondary">(p. {{ c.page }})</span>{% endif %}{% for w in c.warnings %}<div class="text-warning-emphasis"><i class="bi bi-exclamation-triangle"></i> {{ w.replace("_", " ") }}</div>{% endfor %}</td>
+  </tr>
+  {% endfor %}
+  </tbody></table></div>
+{% endmacro %}
+
+{% if training %}
+<div class="card mb-4 border-primary"><div class="card-body">
+{% if training.error_code %}
+  <h2 class="h5">Field discovery</h2>
+  <p class="mb-0"><span class="badge stage-failed">failed</span> <code>{{ training.error_code }}</code> {{ training.message }}</p>
+{% elif not training.is_new_type %}
+  <h2 class="h5">2 · New fields found in this document</h2>
+  <p class="small text-secondary">Fields that are not in <strong>{{ training.schema.label }}</strong> yet. Fields the LLM thinks are common (50% or more) are pre-selected. Adding them publishes a new version of the type, so the next documents of this type extract them by default.</p>
+  {% if training.candidates %}
+  {{ candidate_table(training.candidates, "add-fields") }}
+  <form id="add-fields" method="post" action="/admin/types/{{ training.schema.id }}/add-fields" class="d-flex align-items-center gap-2">
+    <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
+    <button class="btn btn-primary"><i class="bi bi-plus-lg"></i> Add selected fields to {{ training.schema.label }}</button>
+    <span class="small text-secondary">{{ training.samples }} training document{{ "s" if training.samples != 1 }} of this type so far</span>
+  </form>
+  {% else %}<p class="mb-0 text-secondary">No new fields: everything in this document is already covered by the type.</p>{% endif %}
+{% else %}
+  <h2 class="h5">3 · New document type</h2>
+  <p class="small text-secondary">This document does not match any existing type. Name the new type, keep the fields you want (common ones are pre-selected), and save it. Future documents of this kind will be classified as this type and get these fields.</p>
+  <form id="new-type" method="post" action="/admin/types/create-from-training">
+    <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
+    <input type="hidden" name="from_category" value="{{ training.suggested_category or '' }}">
+    <div class="row g-3 mb-3">
+      <div class="col-md-4"><label class="form-label">Type ID</label><input name="category" class="form-control" required pattern="[a-z][a-z0-9_]{1,59}" value="{{ training.suggested_category or '' }}" placeholder="lease_agreement"></div>
+      <div class="col-md-4"><label class="form-label">Name</label><input name="label" class="form-control" required value="{{ training.suggested_label }}"></div>
+      <div class="col-md-4"><label class="form-label">Description</label><input name="description" class="form-control" value="{{ training.suggested_description }}"></div>
+    </div>
+  </form>
+  {{ candidate_table(training.candidates, "new-type") }}
+  <button class="btn btn-primary" form="new-type"><i class="bi bi-plus-lg"></i> Create document type with selected fields</button>
+{% endif %}
+</div></div>
+{% endif %}
 
 <div class="row g-4">
 <div class="col-lg-5">

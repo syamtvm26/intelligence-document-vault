@@ -22,9 +22,28 @@ UTILITY_VALUES = {
 }
 
 
+def _df(name, value, evidence, prevalence, ftype="string"):
+    return {"name": name, "label": name.replace("_", " ").title(), "type": ftype,
+            "description": f"The {name.replace('_', ' ')}", "value": value,
+            "evidence": evidence, "page": 1, "prevalence": prevalence}
+
+
+DISCOVERED_FIELDS = [
+    _df("account_number", "4410-2231", "Account number: 4410-2231", 0.99),   # known: dropped
+    _df("billing_period", "October 1 to October 31, 2026",
+        "Billing period: October 1 to October 31, 2026", 0.9),
+    _df("service_type", "Electricity", "Electricity Bill", 0.8),
+    _df("Closing Message", "Thank you for being a valued customer",
+        "Thank you for being a valued customer", 0.1, "text"),
+    _df("meter_number", "MTR-99", "Meter: MTR-99", 0.7),                     # not in document
+]
+
+
 def kind_of(body: dict[str, Any]) -> str:
     schema = body["output_config"]["format"]["schema"]
     props = schema["properties"]
+    if "fields" in props and "prevalence" in props["fields"]["items"]["properties"]:
+        return "field_discovery"
     if "alternatives" in props:
         return "classification"
     if "label" in props:
@@ -45,6 +64,7 @@ class FakeClaude:
                         "required": True},
                        {"name": "pet_name", "type": "string", "description": "",
                         "required": False}]}
+        self.discovered = DISCOVERED_FIELDS
         self.requests: list[dict[str, Any]] = []
         self.headers: list[httpx.Headers] = []
         self.fail_with: int | None = None
@@ -59,6 +79,8 @@ class FakeClaude:
                     "language": "en", "reason": "Utility company bill with amount due."}
         if kind == "discovery":
             return self.discovery
+        if kind == "field_discovery":
+            return {"fields": self.discovered}
         names = body["output_config"]["format"]["schema"]["properties"]["fields"]["items"][
             "properties"]["name"]["enum"]
         fields = []

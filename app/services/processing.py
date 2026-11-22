@@ -44,6 +44,7 @@ class PipelineOutcome:
     stored: dict[str, bool] = field(default_factory=dict)
     classification: dict[str, Any] | None = None
     extraction: dict[str, Any] | None = None
+    training: dict[str, Any] | None = None
 
 
 def parse_extract_fields(raw: str | None) -> list[str]:
@@ -212,7 +213,7 @@ class ProcessingService:
         self.ocr = ocr
         self.llm_transport = llm_transport
 
-    async def run(self, document_id: str) -> PipelineOutcome:
+    async def run(self, document_id: str, *, train: bool = False) -> PipelineOutcome:
         async with self.sm() as s:
             doc = await s.get(Document, document_id)
             if doc is None:
@@ -224,7 +225,7 @@ class ProcessingService:
             outcome = PipelineOutcome(document=doc)
             started = time.perf_counter()
             try:
-                await self._pipeline(s, doc, outcome)
+                await self._pipeline(s, doc, outcome, train=train)
                 doc.status = DocumentStatus.COMPLETED
             except TimeoutError:
                 doc.status, doc.error_code = DocumentStatus.FAILED, "PROCESSING_TIMEOUT"
@@ -255,7 +256,8 @@ class ProcessingService:
             return self.keys.decrypt_bytes(blob, context=f"doc:{doc.id}")
         return blob
 
-    async def _pipeline(self, s: AsyncSession, doc: Document, outcome: PipelineOutcome) -> None:
+    async def _pipeline(self, s: AsyncSession, doc: Document, outcome: PipelineOutcome,
+                        train: bool = False) -> None:
         opts = ProjectSettings.model_validate(doc.options or {})
         data = await self._load_bytes(doc)
 
@@ -312,7 +314,7 @@ class ProcessingService:
 
         tokens = 0
         if result.is_readable:
-            tokens = await self._intelligence(s, doc, opts, result, outcome)
+            tokens = await self._intelligence(s, doc, opts, result, outcome, train)
         else:
             for name, enabled in (("classification", opts.enable_classification),
                                   ("extraction", opts.enable_extraction)):
@@ -327,7 +329,8 @@ class ProcessingService:
             usage.llm_tokens += tokens
 
     async def _intelligence(self, s: AsyncSession, doc: Document, opts: ProjectSettings,
-                            result: ReadabilityResult, outcome: PipelineOutcome) -> int:
+                            result: ReadabilityResult, outcome: PipelineOutcome,
+                            train: bool = False) -> int:
         from app.services.intelligence import IntelligenceService
 
         def stage(name: str, status: str, ms: int, error: str | None = None, **details: Any):
@@ -336,13 +339,14 @@ class ProcessingService:
         pages = [(p.page_no, p.text) for p in result.pages if p.text]
         try:
             intel = await IntelligenceService(self.settings, self.keys, self.llm_transport).run(
-                s, doc, opts, pages, stage)
+                s, doc, opts, pages, stage, train=train)
         except Exception:   # never lose the validation/OCR result because of an LLM-stage bug
             log.exception("intelligence stage failed",
                           extra={"extra_fields": {"document": doc.id}})
             stage("extraction", "failed", 0, error="INTELLIGENCE_ERROR")
             return 0
         outcome.classification, outcome.extraction = intel.classification, intel.extraction
+        outcome.training = intel.training
         doc.classification = intel.classification or {}
         ext = intel.extraction
         if ext is not None:

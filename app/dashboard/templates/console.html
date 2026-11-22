@@ -1,13 +1,13 @@
-{% extends "base.html" %}{% block title %}Test console{% endblock %}
+{% extends "base.html" %}{% block title %}Train document type{% endblock %}
 {% block content %}
-<h1 class="h3 mb-1">Test console</h1>
-<p class="text-secondary">Upload a PDF as one of your projects and see every pipeline stage, before integrating through the API. Runs use the project's settings; the switches below change this run only.</p>
+<h1 class="h3 mb-1">Train document type</h1>
+<p class="text-secondary">Upload a sample PDF. The LLM classifies it, maps the document type's default fields, and lists every other field it finds with how common that field usually is. You can then add the useful ones to the type, or save a new document type, so future documents extract them automatically. The run uses the chosen project's settings; the switches below change this run only.</p>
 {% if not providers %}<div class="alert alert-info">No active LLM provider yet, so classification and extraction will be skipped. <a href="/admin/providers/new">Add a provider</a> to try them.</div>{% endif %}
 {% if not ocr_ready %}<div class="alert alert-warning">Tesseract OCR is not installed on this server, so scanned pages will report <code>OCR_REQUIRED</code>. The Docker image includes it.</div>{% endif %}
 <div class="row g-4">
 <div class="col-lg-6">
 <div class="card"><div class="card-body">
-<form method="post" action="/admin/console" enctype="multipart/form-data">
+<form method="post" action="/admin/train" enctype="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
   <div class="mb-3"><label class="form-label">Project</label>
     <select name="project_id" class="form-select" required>
@@ -47,15 +47,16 @@
     <li>Text extraction and OCR <span class="badge bg-success">live</span></li>
     <li>Readability verdict <span class="badge bg-success">live</span></li>
     <li>Classification <span class="badge bg-success">live</span></li>
-    <li>Schema discovery for unknown types <span class="badge bg-success">live</span></li>
+    <li>New document type proposals <span class="badge bg-success">live</span></li>
     <li>Field extraction and validation <span class="badge bg-success">live</span></li>
+    <li>Field discovery and ranking (training) <span class="badge bg-success">live</span></li>
     <li>Storage, folders, retention <span class="badge bg-secondary">Phase 4</span></li>
     <li>Vector indexing <span class="badge bg-secondary">Phase 5</span></li>
   </ol>
 </div></div>
 {% if recent %}
 <div class="card mt-4"><div class="card-body">
-  <h2 class="h6">Recent console runs</h2>
+  <h2 class="h6">Recent training runs</h2>
   <table class="table table-sm small mb-0"><thead><tr><th>File</th><th>Project</th><th>Result</th><th>Type</th><th>Pages</th></tr></thead><tbody>
   {% for d in recent %}<tr><td>{{ d.original_filename }}</td><td>{{ names.get(d.project_id, d.project_id) }}</td>
     <td><span class="badge read-{{ d.readability or 'none' }}">{{ d.readability or d.status }}</span></td><td>{{ d.document_type or "" }}</td><td>{{ d.page_count or "" }}</td></tr>{% endfor %}

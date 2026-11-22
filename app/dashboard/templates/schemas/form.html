@@ -1,8 +1,8 @@
-{% extends "base.html" %}{% block title %}{{ "New version" if base else "New schema" }}{% endblock %}
+{% extends "base.html" %}{% block title %}{{ "New version" if base else "New document type" }}{% endblock %}
 {% block content %}
-<h1 class="h3">{{ ("New version of " ~ base.label) if base else "New schema" }}</h1>
+<h1 class="h3">{{ ("New version of " ~ base.label) if base else "New document type" }}</h1>
 {% if error %}<div class="alert alert-danger">{{ error }}</div>{% endif %}
-<form method="post" action="/admin/schemas/new" class="card"><div class="card-body">
+<form method="post" action="/admin/types/new" class="card"><div class="card-body">
   <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
   <div class="row g-3 mb-3">
     <div class="col-md-4"><label class="form-label">Category</label>
@@ -16,6 +16,6 @@
     <textarea name="fields_json" class="form-control font-monospace" rows="16" spellcheck="false">{{ values.fields_json }}</textarea>
     <div class="form-text">A list of <code>{"name", "type", "description", "required"}</code>. Names are snake_case, up to 40 fields. Types: {{ types | join(", ") }}.</div></div>
   <div class="form-check form-switch mb-3"><input class="form-check-input" type="checkbox" name="approve" id="approve" checked><label class="form-check-label" for="approve">Make this the active version now</label></div>
-  <button class="btn btn-primary">Save</button> <a class="btn btn-link" href="/admin/schemas">Cancel</a>
+  <button class="btn btn-primary">Save</button> <a class="btn btn-link" href="/admin/types">Cancel</a>
 </div></form>
 {% endblock %}

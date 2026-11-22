@@ -1,0 +1,7 @@
+{% extends "base.html" %}{% block title %}Could not save{% endblock %}
+{% block content %}
+<h1 class="h3">Could not save the document type</h1>
+<div class="alert alert-danger">{{ error }}</div>
+<p>Go back to the training result, change your selection or the name, and try again.</p>
+<a class="btn btn-outline-primary" href="/admin/train">Train again</a> <a class="btn btn-link" href="/admin/types">Document types</a>
+{% endblock %}

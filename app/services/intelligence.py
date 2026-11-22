@@ -21,7 +21,12 @@ from app.core.config import Settings
 from app.domain.enums import ExtractionMode, LLMProviderType, SchemaStatus
 from app.domain.project_settings import ProjectSettings
 from app.infrastructure.crypto.keys import KeyProvider
-from app.infrastructure.db.models import Document, Extraction, ExtractionSchema
+from app.infrastructure.db.models import (
+    Document,
+    Extraction,
+    ExtractionSchema,
+    TrainingSample,
+)
 from app.infrastructure.providers.llm.adapters import (
     DEFAULT_BASE_URLS,
     LLMError,
@@ -44,6 +49,7 @@ class IntelligenceResult:
     tokens: int = 0
     stored: bool = False
     notes: list[str] = field(default_factory=list)
+    training: dict[str, Any] | None = None
 
 
 def _ms(t0: float) -> int:
@@ -70,7 +76,8 @@ class IntelligenceService:
         self.transport = transport
 
     async def run(self, s: AsyncSession, doc: Document, opts: ProjectSettings,
-                  pages: list[tuple[int, str]], stage: StageFn) -> IntelligenceResult:
+                  pages: list[tuple[int, str]], stage: StageFn,
+                  train: bool = False) -> IntelligenceResult:
         out = IntelligenceResult()
         if not (opts.enable_classification or opts.enable_extraction):
             return out
@@ -165,6 +172,9 @@ class IntelligenceService:
             out.extraction = {"status": "skipped", "error_code": "NO_FIELDS",
                               "message": "No schema or custom fields to extract",
                               "warnings": warnings, **meta}
+            if train:
+                await self._train(s, adapter, doc, full_text, cls, None, {}, timeout, stage,
+                                  out)
             return out
 
         t0 = time.perf_counter()
@@ -200,7 +210,52 @@ class IntelligenceService:
             await self._store(s, doc, schema, mode, out.extraction, opts, comp, provider.id,
                               provider.model, review)
             out.stored = True
+        if train:
+            await self._train(s, adapter, doc, full_text, cls, schema, result.fields, timeout,
+                              stage, out)
         return out
+
+    async def _train(self, s: AsyncSession, adapter, doc: Document, text: str, cls,
+                     schema: ExtractionSchema | None, extracted: dict[str, dict[str, Any]],
+                     timeout: float, stage: StageFn, out: IntelligenceResult) -> None:
+        """Training mode (admin "Train document type"): list every field in the document with
+        an LLM commonness estimate, record which fields this document had, and attach
+        "seen in N of M training documents" counts."""
+        is_new = schema is None or schema.status != SchemaStatus.APPROVED
+        known = [] if is_new else [f["name"] for f in schema.fields]
+        doc_type = schema.label if schema else (cls.subtype or None) if cls else None
+        t0 = time.perf_counter()
+        training: dict[str, Any] = {
+            "is_new_type": is_new, "schema": _schema_ref(schema),
+            "suggested_category": (schema.category if schema else None),
+            "suggested_label": (schema.label if schema else ""),
+            "suggested_description": (schema.description or "") if schema else "",
+            "discovered": [], "seen": {}, "samples": 0}
+        try:
+            fields, comp = await agents.discover_fields(adapter, text=text, known=known,
+                                                        document_type=doc_type, timeout=timeout)
+        except Exception as exc:  # training extras must never hide the extraction result
+            code = exc.code if isinstance(exc, LLMError) else "FIELD_DISCOVERY_ERROR"
+            exc = exc if isinstance(exc, LLMError) else LLMError(code, "Field discovery failed")
+            stage("field_discovery", "failed", _ms(t0), error=exc.code)
+            training.update(error_code=exc.code, message=exc.message)
+            out.training = training
+            return
+        out.tokens += comp.total_tokens
+        training["discovered"] = fields
+        stage("field_discovery", "passed", _ms(t0), fields=len(fields))
+        category = training["suggested_category"]
+        if category:
+            found = [agents._snake(n) for n, f in extracted.items()
+                     if f.get("status") == "found"
+                     and "evidence_not_found_in_document" not in f.get("warnings", [])] + \
+                [f["name"] for f in fields if f["supported"]]
+            s.add(TrainingSample(category=category, document_id=doc.id,
+                                 fields=sorted(set(found))))
+            await s.flush()
+            total, seen = await training_stats(s, category)
+            training.update(samples=total, seen=seen)
+        out.training = training
 
     async def _discover(self, s: AsyncSession, registry: SchemaRegistry, adapter, doc: Document,
                         text: str, approved: dict[str, ExtractionSchema], timeout: float,
@@ -252,3 +307,14 @@ async def load_extraction(s: AsyncSession, keys: KeyProvider,
         else row.payload
     return {**json.loads(body), "stored": True, "extraction_id": row.id,
             "created_at": row.created_at.isoformat() if row.created_at else None}
+
+
+async def training_stats(s: AsyncSession, category: str) -> tuple[int, dict[str, int]]:
+    """(number of training documents of this type, {field: documents containing it})."""
+    rows = (await s.scalars(select(TrainingSample.fields).where(
+        TrainingSample.category == category))).all()
+    seen: dict[str, int] = {}
+    for fields in rows:
+        for name in fields or []:
+            seen[name] = seen.get(name, 0) + 1
+    return len(rows), seen

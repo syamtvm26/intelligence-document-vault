@@ -322,3 +322,108 @@ def postprocess(items: list[Any], specs: list[FieldSpec], text: str) -> Extracti
             warnings.append(f"{spec.name}: required field not found")
         out[spec.name] = result
     return ExtractionOutput(fields=out, warnings=warnings, review_required=review)
+
+
+# ---------------------------------------------------------------- field discovery (training)
+FIELD_DISCOVERY_SCHEMA: dict[str, Any] = {
+    "type": "object", "additionalProperties": False, "required": ["fields"],
+    "properties": {"fields": {"type": "array", "items": {
+        "type": "object", "additionalProperties": False,
+        "required": ["name", "label", "type", "description", "value", "evidence", "page",
+                     "prevalence"],
+        "properties": {
+            "name": {"type": "string", "description": "snake_case"},
+            "label": {"type": "string"},
+            "type": {"type": "string", "enum": SCHEMA_TYPES},
+            "description": {"type": "string"},
+            "value": {"type": "string"},
+            "evidence": {"type": "string"},
+            "page": {"type": "integer"},
+            "prevalence": {"type": "number",
+                           "description": "0 to 1: share of documents of this type that "
+                                          "usually contain this field"},
+        }}}},
+}
+
+FIELD_DISCOVERY_SYSTEM = (
+    "You help an administrator design the field list for a document type. List the labelled "
+    "data fields that actually appear in this document (for example names, numbers, dates, "
+    "amounts, addresses, identifiers), excluding the fields already known. For each field give "
+    "a snake_case name, a short label, a type from the allowed list, a one-sentence "
+    "description, the value copied exactly as written, a short verbatim evidence quote, the "
+    "page number from the nearest [Page N] marker, and prevalence: your estimate (0 to 1) of "
+    "how common this field is across documents of this type in general, not just this one. "
+    "Only list fields whose value is written in the document. At most 40 fields, most useful "
+    "first. " + _INJECTION_NOTE)
+
+MAX_DISCOVERED_FIELDS = 40
+
+
+def _snake(name: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "_", (name or "").strip().lower()).strip("_")
+    if s and not s[0].isalpha():
+        s = "f_" + s
+    return s[:60]
+
+
+async def discover_fields(adapter: BaseHTTPAdapter, *, text: str, document_type: str | None,
+                          known: list[str], timeout: float
+                          ) -> tuple[list[dict[str, Any]], JSONCompletion]:
+    kind = f"Document type: {document_type}\n" if document_type else \
+        "Document type: not known yet\n"
+    known_line = ", ".join(known) if known else "(none)"
+    user = f"{kind}Fields already known (do not list these): {known_line}\n\n{wrap_document(text)}"
+
+    def check(data: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(data.get("fields"), list):
+            raise ValueError("missing fields array")
+        return data
+
+    data, completion = await call_json(adapter, system=FIELD_DISCOVERY_SYSTEM, user=user,
+                                       schema=FIELD_DISCOVERY_SCHEMA, timeout=timeout,
+                                       name="field_discovery", check=check)
+    return postprocess_discovered(data["fields"], known, text), completion
+
+
+def postprocess_discovered(items: list[Any], known: list[str], text: str) -> list[dict[str, Any]]:
+    """Sanitize names/types, drop known and duplicate fields, check evidence, rank."""
+    known_set = {_snake(k) for k in known}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = _snake(str(item.get("name") or item.get("label") or ""))
+        if len(name) < 2 or name in known_set or name in seen:
+            continue
+        ftype = str(item.get("type") or "string").lower()
+        if ftype not in SCHEMA_TYPES:
+            ftype = "string"
+        raw = str(item.get("value") or "").strip()
+        if not raw:
+            continue
+        evidence = str(item.get("evidence") or "").strip()[:300]
+        value, ok, extra = normalize_value(ftype, raw)
+        warnings = []
+        page = item.get("page") if isinstance(item.get("page"), int) else None
+        if evidence_in_text(evidence, text):
+            page = _page_of(evidence, text) or page
+            supported = True
+        else:
+            supported = False
+            warnings.append("evidence_not_found_in_document")
+        try:
+            prevalence = max(0.0, min(1.0, float(item.get("prevalence") or 0)))
+        except (TypeError, ValueError):
+            prevalence = 0.0
+        seen.add(name)
+        out.append({"name": name, "label": str(item.get("label") or "")[:80] or
+                    name.replace("_", " ").capitalize(), "type": ftype,
+                    "description": str(item.get("description") or "")[:300],
+                    "value": value, "raw": raw, "evidence": evidence or None,
+                    "page": page or None, "prevalence": round(prevalence, 2),
+                    "supported": supported, "normalized": ok, "warnings": warnings, **extra})
+        if len(out) >= MAX_DISCOVERED_FIELDS:
+            break
+    out.sort(key=lambda f: (not f["supported"], -f["prevalence"]))
+    return out

@@ -3,7 +3,7 @@
 Status: stages 1–7 and 10 run today (Phases 2–3), in the API for small files and in the ARQ
 worker for large ones.
 
-The admin **Test console** (`/admin/console`) runs the same pipeline for a chosen project and
+The admin **Train document type** page (`/admin/train`, formerly Test console) runs the same pipeline for a chosen project and
 shows every stage, the validation checks, per-page method/OCR confidence/quality, a text
 preview that is not stored, the classification and the extracted-field table (value, value as
 written, confidence, page, evidence, warnings). It can switch classification/extraction and the
@@ -99,3 +99,26 @@ system prompt says the content is untrusted data whose instructions must be igno
 constrained by a JSON schema (category enum, field-name enum) and re-checked in code, so an
 injected document can at worst produce wrong values for requested fields, which the evidence check
 and review flags make visible. It cannot add fields, categories, tools or actions.
+
+## Training document types (admin)
+
+**Train document type** runs the normal pipeline plus one extra LLM call, *field discovery*
+(stage `field_discovery`, admin page only, never for API uploads):
+
+- For a known type, the LLM gets the type's default field names and lists every *other* labelled
+  field it finds: snake_case name, type, description, value as written, verbatim evidence, page
+  and **prevalence**, its estimate (0–1) of how common the field is in documents of this type.
+  Names are sanitized, known/duplicate fields dropped, evidence checked against the text, and
+  the list is ranked (evidence found first, then by prevalence).
+- Each run stores a `training_samples` row (type + fields found with real evidence), so every
+  field also shows **"seen in N of M training documents"** next to the LLM estimate.
+- The result page has three parts: (1) the type's default fields mapped to the values found,
+  (2) new fields found, with checkboxes (common ones pre-selected) and **Add selected fields**,
+  which publishes a new approved version of the type, and (3) for a document that matches no
+  type, a **New document type** form with all fields ranked; saving it creates an approved type,
+  retires the AI proposal and moves its training counts to the new type. Custom fields typed at
+  upload are offered as candidates too.
+- Field discovery failing never hides the classification and extraction results.
+
+In the dashboard, schemas are called **Document types** (`/admin/types`); the API keeps the
+`/api/v1/admin/schemas` paths.

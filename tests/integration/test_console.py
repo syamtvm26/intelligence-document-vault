@@ -8,7 +8,7 @@ from tests.integration.test_dashboard import csrf, login
 async def _console(client, admin_user):
     await login(client)
     page = await client.get("/admin/console")
-    assert page.status_code == 200 and "Test console" in page.text
+    assert page.status_code == 200 and "Train document type" in page.text
     return csrf(page.text)
 
 

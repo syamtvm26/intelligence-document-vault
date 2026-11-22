@@ -184,3 +184,43 @@ class SchemaRegistry:
         await audit.record(self.s, actor, "schema.deactivated", target=row.id,
                            details={"category": row.category, "version": row.version})
         return row
+
+    # ---------- training ----------
+    async def add_fields(self, actor: Actor, schema_id: str, fields: Any) -> ExtractionSchema:
+        """Publish a new approved version of a type with extra fields appended."""
+        base = await self.get(schema_id)
+        new = validate_fields(fields)
+        existing = {f["name"] for f in base.fields}
+        merged = list(base.fields) + [f for f in new if f["name"] not in existing]
+        if len(merged) == len(base.fields):
+            raise AppError("Those fields are already part of this document type",
+                           code="SCHEMA_INVALID", status_code=422)
+        return await self.create_version(actor, category=base.category, label=base.label,
+                                         description=base.description, fields=merged)
+
+    async def create_from_training(self, actor: Actor, *, category: str, label: str,
+                                   description: str | None, fields: Any,
+                                   from_category: str | None = None) -> ExtractionSchema:
+        """Create (and approve) a document type from a training run. An open AI proposal for
+        ``from_category`` is retired and its training counts move to the new type."""
+        from sqlalchemy import update
+
+        from app.infrastructure.db.models import TrainingSample
+
+        cat = validate_category(category)
+        if not from_category or from_category != cat:
+            if await self.s.scalar(select(ExtractionSchema.id).where(
+                    ExtractionSchema.category == cat,
+                    ExtractionSchema.status == SchemaStatus.APPROVED)):
+                raise Conflict(f"A document type named '{cat}' already exists; add fields to "
+                               "it instead")
+        row = await self.create_version(actor, category=cat, label=label,
+                                        description=description, fields=fields)
+        if from_category:
+            for p in await self.list(status=SchemaStatus.PROPOSED, category=from_category):
+                if p.id != row.id:
+                    p.status = SchemaStatus.INACTIVE
+            if from_category != cat:
+                await self.s.execute(update(TrainingSample).where(
+                    TrainingSample.category == from_category).values(category=cat))
+        return row

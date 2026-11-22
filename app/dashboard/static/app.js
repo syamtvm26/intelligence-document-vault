@@ -53,3 +53,11 @@ document.addEventListener("submit", (e) => {
   const btn = e.target.querySelector("button[data-busy]");
   if (btn && !e.defaultPrevented) { btn.disabled = true; btn.textContent = btn.dataset.busy; }
 });
+
+// "Select all" checkbox for the training field tables
+document.addEventListener("change", (e) => {
+  const form = e.target.getAttribute && e.target.getAttribute("data-check-all");
+  if (!form) return;
+  document.querySelectorAll(`input[type=checkbox][name=field][form="${form}"]`)
+    .forEach((box) => { box.checked = e.target.checked; });
+});

@@ -7,7 +7,7 @@ and optionally stores and indexes the results.
 
 **Status: Phases 1–3 of 7 complete.** Foundation (config, database, admin auth, projects,
 API keys, LLM provider settings, dashboard, Docker), PDF upload, validation, text extraction,
-OCR, readability results, background processing, an admin **test console**, and LLM
+OCR, readability results, background processing, an admin **Train document type** page, and LLM
 classification, schema registry/discovery and field extraction with evidence and review flags. See
 [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md).
 
@@ -33,7 +33,7 @@ Open:
 - Health: http://localhost:8000/health and `/health/ready`
 
 Then in the dashboard: add an LLM provider (LLM providers → Add provider → Test), create a
-project, and copy its API key (shown once). Try a PDF in **Test console**, or via the API:
+project, and copy its API key (shown once). Try a PDF in **Train document type** (and add useful fields to its document type), or via the API:
 
 ```bash
 curl -H "X-API-Key: dv_test_..." http://localhost:8000/api/v1/me

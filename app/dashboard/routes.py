@@ -412,12 +412,14 @@ async def _console_ctx(state, db, s, *, error: str | None = None,
             "max_mb": state.settings.max_upload_mb}
 
 
+@router.get("/train", response_class=HTMLResponse)
 @router.get("/console", response_class=HTMLResponse)
 async def console_page(request: Request, state: StateDep, db: DbDep,
                        s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
     return render(request, "console.html", await _console_ctx(state, db, s))
 
 
+@router.post("/train", response_class=HTMLResponse)
 @router.post("/console", response_class=HTMLResponse)
 async def console_run(request: Request, state: StateDep, db: DbDep,
                       s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
@@ -461,14 +463,55 @@ async def console_run(request: Request, state: StateDep, db: DbDep,
     except AppError as exc:
         await db.rollback()
         return await _console_error(request, state, db, s, exc.message)
-    outcome = await state.processing().run(doc.id)
+    outcome = await state.processing().run(doc.id, train=True)
     payload = await document_payload(svc, outcome.document, outcome.extraction)
     texts = {p.page_no: p.text[:3000] for p in (outcome.readability.pages
                                                if outcome.readability else [])}
     return render(request, "console_result.html", {
         "s": s, "project": project, "doc": payload, "texts": texts,
         "effective": effective, "stored": outcome.stored,
-        "cls": payload.get("classification"), "ext": payload.get("extracted_data")})
+        "cls": payload.get("classification"), "ext": payload.get("extracted_data"),
+        "training": _training_view(outcome.training, payload.get("extracted_data"))})
+
+
+def _training_view(training: dict[str, Any] | None,
+                   ext: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Shape the training result for the three sections of the Train page."""
+    import re
+
+    if not training:
+        return None
+    total = training.get("samples") or 0
+    seen = training.get("seen") or {}
+
+    def count(name: str) -> dict[str, int] | None:
+        return {"n": seen.get(name, 0), "of": total} if total else None
+
+    candidates = [dict(f, seen=count(f["name"])) for f in training.get("discovered") or []]
+    names = {c["name"] for c in candidates}
+    schema_fields = set((ext or {}).get("standard") or {}) if not training["is_new_type"] \
+        else set()
+    # custom fields the admin typed, found in the document, are candidates too
+    for raw_name, f in ((ext or {}).get("custom") or {}).items():
+        name = re.sub(r"[^a-z0-9]+", "_", raw_name.lower()).strip("_")[:60]
+        if f.get("status") != "found" or len(name) < 2 or not name[0].isalpha() or \
+                name in names or name in schema_fields:
+            continue
+        names.add(name)
+        candidates.append({"name": name, "label": raw_name, "type": f.get("type", "string"),
+                           "description": f"Custom field '{raw_name}'", "value": f.get("value"),
+                           "raw": f.get("raw"), "evidence": f.get("evidence"),
+                           "page": f.get("page"), "prevalence": None,
+                           "supported": "evidence_not_found_in_document" not in f.get(
+                               "warnings", []), "warnings": f.get("warnings", []),
+                           "custom": True, "seen": count(name)})
+    for c in candidates:
+        c["definition"] = {"name": c["name"], "type": c["type"],
+                           "description": c.get("description") or c.get("label") or ""}
+        c["preselect"] = bool(c["supported"] and (c.get("custom") or
+                                                   (c["prevalence"] or 0) >= 0.5))
+    return {**training, "candidates": candidates,
+            "default_seen": {n: count(n) for n in schema_fields}}
 
 
 async def _console_error(request, state, db, s, message: str) -> HTMLResponse:
@@ -481,6 +524,7 @@ SCHEMA_FIELD_TYPES = ["string", "text", "date", "number", "currency", "email", "
                       "address", "boolean", "list"]
 
 
+@router.get("/types", response_class=HTMLResponse)
 @router.get("/schemas", response_class=HTMLResponse)
 async def schemas_list(request: Request, db: DbDep,
                        s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
@@ -512,6 +556,7 @@ def _schema_form_ctx(s, *, base=None, error=None, values=None) -> dict[str, Any]
                        "fields_json": fields}}
 
 
+@router.get("/types/new", response_class=HTMLResponse)
 @router.get("/schemas/new", response_class=HTMLResponse)
 async def schema_new(request: Request, db: DbDep,
                      s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
@@ -523,6 +568,7 @@ async def schema_new(request: Request, db: DbDep,
     return render(request, "schemas/form.html", _schema_form_ctx(s, base=base))
 
 
+@router.post("/types/new")
 @router.post("/schemas/new")
 async def schema_create(request: Request, db: DbDep,
                         s: AdminSession = Depends(dashboard_session)) -> Response:
@@ -548,21 +594,85 @@ async def schema_create(request: Request, db: DbDep,
         await db.rollback()
         return render(request, "schemas/form.html",
                       _schema_form_ctx(s, error=exc.message, values=values), 422)
-    return back(f"/admin/schemas/{row.id}", f"Saved {row.category} v{row.version}")
+    return back(f"/admin/types/{row.id}", f"Saved {row.category} v{row.version}")
 
 
+def _picked_fields(form) -> list[dict[str, Any]]:
+    import json
+
+    out = []
+    for raw in form.getlist("field"):
+        try:
+            item = json.loads(str(raw))
+        except json.JSONDecodeError as exc:
+            raise AppError("Invalid field selection", code="SCHEMA_INVALID",
+                           status_code=422) from exc
+        if isinstance(item, dict):
+            out.append(item)
+    if not out:
+        raise AppError("Select at least one field", code="SCHEMA_INVALID", status_code=422)
+    return out
+
+
+@router.post("/types/create-from-training")
+async def type_from_training(request: Request, db: DbDep,
+                             s: AdminSession = Depends(dashboard_session)) -> Response:
+    from app.services.schemas import SchemaRegistry
+
+    await check_csrf(request, s)
+    form = await request.form()
+    try:
+        row = await SchemaRegistry(db).create_from_training(
+            actor(request, s), category=str(form.get("category") or ""),
+            label=str(form.get("label") or ""), description=str(form.get("description") or ""),
+            fields=_picked_fields(form),
+            from_category=str(form.get("from_category") or "") or None)
+        await db.commit()
+    except AppError as exc:
+        await db.rollback()
+        return _train_action_error(request, s, exc.message)
+    return back(f"/admin/types/{row.id}",
+                f"Created document type {row.label} with {len(row.fields)} fields")
+
+
+@router.post("/types/{schema_id}/add-fields")
+async def type_add_fields(schema_id: str, request: Request, db: DbDep,
+                          s: AdminSession = Depends(dashboard_session)) -> Response:
+    from app.services.schemas import SchemaRegistry
+
+    await check_csrf(request, s)
+    form = await request.form()
+    try:
+        row = await SchemaRegistry(db).add_fields(actor(request, s), schema_id,
+                                                  _picked_fields(form))
+        await db.commit()
+    except AppError as exc:
+        await db.rollback()
+        return _train_action_error(request, s, exc.message)
+    return back(f"/admin/types/{row.id}",
+                f"Added fields: {row.label} is now v{row.version} with {len(row.fields)} fields")
+
+
+def _train_action_error(request: Request, s, message: str) -> HTMLResponse:
+    return render(request, "schemas/action_error.html", {"s": s, "error": message}, 422)
+
+
+@router.get("/types/{schema_id}", response_class=HTMLResponse)
 @router.get("/schemas/{schema_id}", response_class=HTMLResponse)
 async def schema_detail(schema_id: str, request: Request, db: DbDep,
                         s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    from app.services.intelligence import training_stats
     from app.services.schemas import SchemaRegistry
 
     reg = SchemaRegistry(db)
     row = await reg.get(schema_id)
+    total, seen = await training_stats(db, row.category)
     return render(request, "schemas/detail.html", {
         "s": s, "sc": row, "versions": await reg.list(category=row.category),
-        "msg": request.query_params.get("msg")})
+        "samples": total, "seen": seen, "msg": request.query_params.get("msg")})
 
 
+@router.post("/types/{schema_id}/{action}")
 @router.post("/schemas/{schema_id}/{action}")
 async def schema_action(schema_id: str, action: str, request: Request, db: DbDep,
                         s: AdminSession = Depends(dashboard_session)) -> Response:
@@ -577,7 +687,7 @@ async def schema_action(schema_id: str, action: str, request: Request, db: DbDep
     else:
         raise AppError("Unknown action", code="NOT_FOUND", status_code=404)
     await db.commit()
-    return back(f"/admin/schemas/{row.id}", f"{row.category} v{row.version} is now {row.status}")
+    return back(f"/admin/types/{row.id}", f"{row.category} v{row.version} is now {row.status}")
 
 
 # ---------------- audit ----------------

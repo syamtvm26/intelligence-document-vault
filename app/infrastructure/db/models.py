@@ -255,3 +255,19 @@ class Extraction(Base):
     review_required: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow,
                                                  nullable=False)
+
+
+class TrainingSample(Base):
+    """One document run through "Train document type": which fields it contained.
+    Used to show "seen in N of M training documents" next to each field."""
+
+    __tablename__ = "training_samples"
+    __table_args__ = (Index("ix_training_samples_category", "category"),)
+
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"),
+                                    primary_key=True, autoincrement=True)
+    category: Mapped[str] = mapped_column(String(80), nullable=False)
+    document_id: Mapped[str | None] = mapped_column(String(40))
+    fields: Mapped[list[str]] = mapped_column(JSONType, default=list, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow,
+                                                 nullable=False)

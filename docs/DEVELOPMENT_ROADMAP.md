@@ -42,6 +42,13 @@
   counted per project; dashboard **Schemas** pages; Test console shows classification and fields.
 - 187 tests passing on SQLite and PostgreSQL (92% coverage).
 
+## Phase 3.1: training document types (2026-11-22)
+
+- Test console renamed **Train document type**; Schemas renamed **Document types** in the UI.
+- Field discovery with an LLM commonness estimate plus real "seen in N of M" counts from
+  training runs; add selected fields to a type or create a new type from a sample document.
+- 194 tests passing on SQLite and PostgreSQL.
+
 ## Open decisions
 
 - Production host / cloud and domain (affects TLS, storage and KMS choice).

@@ -63,7 +63,7 @@ Losing the master key means stored provider keys and HMAC secrets must be re-ent
 - Uploaded files are written with `0600` permissions under a per-project path, encrypted with
   AES-256-GCM (`encrypt_at_rest`, default on), and deleted after processing unless the project
   keeps originals. Extracted text is stored only when `store_text` is on (encrypted).
-- The test console runs as the chosen project with admin-only overrides for that run; its text
+- The Train document type page runs as the chosen project with admin-only overrides for that run; its text
   preview is rendered once and not stored.
 
 ## LLM safety (Phase 3)
@@ -80,6 +80,8 @@ Losing the master key means stored provider keys and HMAC secrets must be re-ent
 - Extraction results are encrypted at rest (project `encrypt_at_rest`), never logged, and not
   stored at all when `store_extraction` is off. Classification reasons are asked to avoid
   personal data. Provider errors are reported by code without echoing keys.
+- Fields chosen on the training page are re-validated on the server (snake_case, allowed
+  types, ≤ 40 per type); checkbox values are never trusted as-is.
 - Sampling parameters are not sent to Anthropic (current Claude models reject them).
 
 ## Logging and audit

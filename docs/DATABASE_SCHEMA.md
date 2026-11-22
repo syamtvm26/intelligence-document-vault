@@ -97,6 +97,10 @@ project), `status` (`received`/`processing`/`completed`/`failed`), `page_count`,
 `extraction:{document_id}` when `encrypted`), `encrypted`, `provider_id`, `model`,
 `input_tokens`, `output_tokens`, `review_required`, `created_at`.
 
+### training_samples
+`id`, `category`, `document_id`, `fields` jsonb (field names found with evidence),
+`created_at`. One row per "Train document type" run; drives the "seen in N of M" counts.
+
 ## Relationships
 
 ```
