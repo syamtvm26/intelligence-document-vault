@@ -86,7 +86,8 @@ project), `status` (`received`/`processing`/`completed`/`failed`), `page_count`,
 
 ### extraction_schemas
 `id` (`sch_…`), `category` (snake_case), `version` (unique with category), `label`,
-`description`, `fields` jsonb (`[{name, type, description, required}]`), `status`
+`description`, `fields` jsonb (`[{name, type, description, required}]`), `rules` jsonb (admin findings used
+as LLM guidance), `status`
 (`proposed`/`approved`/`inactive`; one approved version per category), `source`
 (`builtin`/`ai`/`admin`), `proposed_by_model`, `example_document_id`, `approved_by`,
 `approved_at`, timestamps. Index on (`category`, `status`). Built-ins are seeded at startup.

@@ -20,6 +20,17 @@
   <thead><tr><th>Field</th><th>Type</th><th>Required</th><th>Description</th></tr></thead><tbody>
   {% for f in sc.fields %}<tr><td><code>{{ f.name }}</code></td><td>{{ f.type }}</td><td>{{ "yes" if f.required else "" }}</td><td class="small">{{ f.description }}</td></tr>{% endfor %}
 </tbody></table></div>
+<h2 class="h6 mt-4">Rules from your findings</h2>
+<p class="small text-secondary mb-2">Given to the LLM whenever it classifies documents or extracts this type's fields.</p>
+{% if sc.rules %}<ul class="list-group mb-2">{% for r in sc.rules %}
+  <li class="list-group-item d-flex justify-content-between align-items-center"><span class="small">{{ r }}</span>
+    <form method="post" action="/admin/types/{{ sc.id }}/rules/{{ loop.index0 }}/delete" data-confirm="Remove this rule?"><input type="hidden" name="csrf_token" value="{{ s.csrf_token }}"><button class="btn btn-sm btn-outline-danger">Remove</button></form></li>
+{% endfor %}</ul>{% else %}<p class="small text-secondary">No rules yet. Add one here, or save a finding from <a href="/admin/train">Train document type</a>.</p>{% endif %}
+<form method="post" action="/admin/types/{{ sc.id }}/rules" class="d-flex gap-2 mb-3">
+  <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
+  <input name="rule" class="form-control" maxlength="500" required placeholder="e.g. If there is no policy number, it is a quote, not a policy">
+  <button class="btn btn-outline-primary text-nowrap">Add rule</button>
+</form>
 {% if samples %}<h2 class="h6 mt-4">Training</h2><p class="small">{{ samples }} training document{{ "s" if samples != 1 }} of this type. Field counts: {% for f in sc.fields %}<code>{{ f.name }}</code> {{ seen.get(f.name, 0) }}/{{ samples }}{{ ", " if not loop.last }}{% endfor %}</p>{% endif %}
 <h2 class="h6 mt-4">Versions</h2>
 <ul class="small">{% for v in versions %}<li>{% if v.id == sc.id %}<strong>v{{ v.version }}</strong>{% else %}<a href="/admin/types/{{ v.id }}">v{{ v.version }}</a>{% endif %} · {{ v.status }} · {{ v.source }} · {{ v.created_at.strftime("%Y-%m-%d %H:%M") if v.created_at else "" }}</li>{% endfor %}</ul>

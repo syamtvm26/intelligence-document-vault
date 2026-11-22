@@ -7,6 +7,29 @@
   <a class="btn btn-outline-primary" href="/admin/train"><i class="bi bi-arrow-repeat"></i> Train with another PDF</a>
 </div>
 
+{% if revision %}
+<div class="alert alert-primary">
+  <div class="fw-semibold"><i class="bi bi-arrow-repeat"></i> Revised with your findings</div>
+  <div class="small">“{{ revision.feedback }}”</div>
+  {% if revision.before != revision.after %}<div class="small mt-1">Type changed: <code>{{ revision.before or "none" }}</code> → <code>{{ revision.after or "none" }}</code></div>{% else %}<div class="small mt-1">Type unchanged: <code>{{ revision.after or "none" }}</code></div>{% endif %}
+</div>
+{% if revision.targets %}
+<div class="card mb-4 border-success"><div class="card-body">
+  <h2 class="h6">Is this right? Keep the finding as a rule</h2>
+  <p class="small text-secondary mb-2">Saved rules are given to the LLM every time it classifies or extracts these document types, so future documents are handled the same way. You can edit the wording first. Rules can be removed on the document type page.</p>
+  <form method="post" action="/admin/train/{{ doc.document_id }}/save-rule">
+    <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
+    <textarea name="rule" class="form-control mb-2" rows="2" maxlength="500" required>{{ revision.feedback }}</textarea>
+    <div class="mb-2">{% for t in revision.targets %}
+      <div class="form-check form-check-inline"><input class="form-check-input" type="checkbox" name="type_id" value="{{ t.id }}" id="rt-{{ t.id }}" checked><label class="form-check-label" for="rt-{{ t.id }}">{{ t.label }} <code>{{ t.category }}</code>{% if t.changed %} <span class="text-secondary small">(previous type)</span>{% endif %}</label></div>
+    {% endfor %}</div>
+    <button class="btn btn-success"><i class="bi bi-check-lg"></i> Confirm and save rule</button>
+    <span class="small text-secondary ms-2">Not right? Add more findings below and revise again.</span>
+  </form>
+</div></div>
+{% endif %}
+{% endif %}
+
 <div class="card mb-4 verdict verdict-{{ v.readability or 'failed' }}"><div class="card-body">
   <div class="fs-5 fw-semibold">
     {% if doc.processing_status == "failed" %}Processing failed: {{ doc.error.message }}
@@ -27,7 +50,7 @@
   <div class="list-group-item"><span class="badge stage-{{ st.status }} me-2">{{ st.status }}</span><strong>{{ st.stage.replace("_", " ").capitalize() }}</strong>
     <span class="text-secondary small ms-2">{{ st.duration_ms }} ms{% if st.error_code %} · {{ st.error_code }}{% endif %}</span></div>
   {% endfor %}
-  <div class="list-group-item"><span class="badge bg-info me-2">storage</span>Original PDF {{ "kept (encrypted)" if stored.original and effective.encrypt_at_rest else ("kept" if stored.original else "deleted after processing") }} · text {{ "kept" if stored.text else "not kept" }} · extraction {{ ("kept" ~ (" (encrypted)" if effective.encrypt_at_rest else "")) if ext and ext.stored else "not kept" }} · metadata and page diagnostics saved</div>
+  <div class="list-group-item"><span class="badge bg-info me-2">storage</span>Original PDF {{ "kept (encrypted)" if stored.original and effective.encrypt_at_rest else ("kept" if stored.original else "deleted after processing") }} · text {{ ("kept (encrypted) so you can revise with findings" if training and not effective.store_text else "kept") if stored.text else "not kept" }} · extraction {{ ("kept" ~ (" (encrypted)" if effective.encrypt_at_rest else "")) if ext and ext.stored else "not kept" }} · metadata and page diagnostics saved</div>
 </div>
 
 {% macro meter(c) %}<meter class="conf" min="0" max="1" low="0.5" high="0.8" optimum="1" value="{{ c or 0 }}"></meter> <span class="small">{{ ((c or 0) * 100) | round | int }}%</span>{% endmacro %}
@@ -109,6 +132,16 @@
 {% endmacro %}
 
 {% if training %}
+<div class="card mb-4"><div class="card-body">
+  <h2 class="h5"><i class="bi bi-chat-left-text"></i> Your findings</h2>
+  <p class="small text-secondary">Spot something wrong? Describe it and the LLM re-checks this document with your notes. Example: “There is no policy number, so this is an insurance quote, not an insurance policy.”</p>
+  {% if findings %}<ul class="small mb-2">{% for f in findings %}<li>{{ f }}</li>{% endfor %}</ul>{% endif %}
+  <form method="post" action="/admin/train/{{ doc.document_id }}/revise">
+    <input type="hidden" name="csrf_token" value="{{ s.csrf_token }}">
+    <textarea name="feedback" class="form-control mb-2" rows="3" maxlength="2000" required placeholder="What did the system get wrong, and why?"></textarea>
+    <button class="btn btn-outline-primary" data-busy="Revising…"><i class="bi bi-arrow-repeat"></i> Revise with my findings</button>
+  </form>
+</div></div>
 <div class="card mb-4 border-primary"><div class="card-body">
 {% if training.error_code %}
   <h2 class="h5">Field discovery</h2>

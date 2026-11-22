@@ -24,6 +24,7 @@ from app.services import audit
 from app.services.audit import Actor
 
 MAX_FIELDS = 40
+MAX_RULES = 30
 RESERVED_CATEGORIES = {"other", "unknown", "none"}
 _SNAKE = re.compile(r"^[a-z][a-z0-9_]{1,59}$")
 
@@ -66,7 +67,8 @@ def validate_fields(fields: Any) -> list[dict[str, Any]]:
 
 def schema_dict(s: ExtractionSchema) -> dict[str, Any]:
     return {"id": s.id, "category": s.category, "version": s.version, "label": s.label,
-            "description": s.description, "fields": s.fields, "status": s.status,
+            "description": s.description, "fields": s.fields, "rules": s.rules or [],
+            "status": s.status,
             "source": s.source, "proposed_by_model": s.proposed_by_model,
             "example_document_id": s.example_document_id, "approved_by": s.approved_by,
             "approved_at": s.approved_at.isoformat() if s.approved_at else None,
@@ -129,14 +131,20 @@ class SchemaRegistry:
 
     async def create_version(self, actor: Actor, *, category: str, label: str,
                              description: str | None, fields: Any,
-                             approve: bool = True) -> ExtractionSchema:
+                             approve: bool = True,
+                             rules: list[str] | None = None) -> ExtractionSchema:
         cat = validate_category(category)
+        if rules is None:   # a new version keeps the rules of the latest version
+            latest = await self.s.scalar(select(ExtractionSchema).where(
+                ExtractionSchema.category == cat).order_by(ExtractionSchema.version.desc())
+                .limit(1))
+            rules = list(latest.rules or []) if latest else []
         row = ExtractionSchema(
             category=cat, version=await self._next_version(cat),
             label=(label or cat.replace("_", " ").title()).strip()[:120],
             description=(description or "").strip()[:1000] or None,
             fields=validate_fields(fields), status=SchemaStatus.PROPOSED,
-            source=SchemaSource.ADMIN)
+            source=SchemaSource.ADMIN, rules=rules[:MAX_RULES])
         self.s.add(row)
         await self.s.flush()
         await audit.record(self.s, actor, "schema.created", target=row.id,
@@ -214,8 +222,14 @@ class SchemaRegistry:
                     ExtractionSchema.status == SchemaStatus.APPROVED)):
                 raise Conflict(f"A document type named '{cat}' already exists; add fields to "
                                "it instead")
+        carried: list[str] | None = None
+        if from_category and from_category != cat:
+            carried = []
+            for p in await self.list(category=from_category):
+                carried += [r for r in (p.rules or []) if r not in carried]
         row = await self.create_version(actor, category=cat, label=label,
-                                        description=description, fields=fields)
+                                        description=description, fields=fields,
+                                        rules=carried)
         if from_category:
             for p in await self.list(status=SchemaStatus.PROPOSED, category=from_category):
                 if p.id != row.id:
@@ -223,4 +237,45 @@ class SchemaRegistry:
             if from_category != cat:
                 await self.s.execute(update(TrainingSample).where(
                     TrainingSample.category == from_category).values(category=cat))
+        return row
+
+    # ---------- rules (admin findings) ----------
+    async def rules_text(self) -> str | None:
+        """All rules of approved and proposed types, as guidance for classification."""
+        rows = await self.list()
+        lines, seen = [], set()
+        for r in rows:
+            if r.status == SchemaStatus.INACTIVE or not r.rules or r.category in seen:
+                continue
+            seen.add(r.category)
+            lines.append(f"About '{r.category}' ({r.label}):")
+            lines += [f"- {rule}" for rule in r.rules]
+        return "\n".join(lines) or None
+
+    async def add_rule(self, actor: Actor, schema_id: str, rule: str) -> ExtractionSchema:
+        row = await self.get(schema_id)
+        text = " ".join((rule or "").split())[:500]
+        if len(text) < 5:
+            raise AppError("Write the finding as a sentence (at least 5 characters)",
+                           code="SCHEMA_INVALID", status_code=422)
+        rules = list(row.rules or [])
+        if text in rules:
+            return row
+        if len(rules) >= MAX_RULES:
+            raise AppError(f"At most {MAX_RULES} rules per document type", code="SCHEMA_INVALID",
+                           status_code=422)
+        row.rules = rules + [text]
+        await audit.record(self.s, actor, "schema.rule_added", target=row.id,
+                           details={"category": row.category})
+        return row
+
+    async def remove_rule(self, actor: Actor, schema_id: str, index: int) -> ExtractionSchema:
+        row = await self.get(schema_id)
+        rules = list(row.rules or [])
+        if not 0 <= index < len(rules):
+            raise NotFound("Rule not found")
+        rules.pop(index)
+        row.rules = rules
+        await audit.record(self.s, actor, "schema.rule_removed", target=row.id,
+                           details={"category": row.category})
         return row

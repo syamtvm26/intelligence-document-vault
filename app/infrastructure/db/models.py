@@ -224,6 +224,8 @@ class ExtractionSchema(TimestampMixin, Base):
     label: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     fields: Mapped[list[dict[str, Any]]] = mapped_column(JSONType, default=list, nullable=False)
+    # Admin findings kept as guidance for classification and extraction of this type
+    rules: Mapped[list[str]] = mapped_column(JSONType, default=list, nullable=False)
     status: Mapped[str] = mapped_column(String(16), default="proposed", nullable=False)
     source: Mapped[str] = mapped_column(String(16), default="admin", nullable=False)
     proposed_by_model: Mapped[str | None] = mapped_column(String(200))

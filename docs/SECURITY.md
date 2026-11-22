@@ -82,6 +82,8 @@ Losing the master key means stored provider keys and HMAC secrets must be re-ent
   personal data. Provider errors are reported by code without echoing keys.
 - Fields chosen on the training page are re-validated on the server (snake_case, allowed
   types, ≤ 40 per type); checkbox values are never trusted as-is.
+- Admin findings and type rules go into the system prompt only; document text can never add
+  or change rules. Training runs keep page text encrypted so findings can revise them.
 - Sampling parameters are not sent to Anthropic (current Claude models reject them).
 
 ## Logging and audit

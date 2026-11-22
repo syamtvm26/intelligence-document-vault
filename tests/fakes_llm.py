@@ -65,6 +65,7 @@ class FakeClaude:
                        {"name": "pet_name", "type": "string", "description": "",
                         "required": False}]}
         self.discovered = DISCOVERED_FIELDS
+        self.revised_category: str | None = None   # used when admin guidance is present
         self.requests: list[dict[str, Any]] = []
         self.headers: list[httpx.Headers] = []
         self.fail_with: int | None = None
@@ -73,7 +74,10 @@ class FakeClaude:
 
     def answer(self, kind: str, body: dict[str, Any]) -> dict[str, Any]:
         if kind == "classification":
-            return {"category": self.category, "subtype": "electricity",
+            category = self.category
+            if self.revised_category and "Guidance from the administrator" in body["system"]:
+                category = self.revised_category
+            return {"category": category, "subtype": "electricity",
                     "confidence": self.confidence,
                     "alternatives": [{"category": "invoice", "confidence": 0.2}],
                     "language": "en", "reason": "Utility company bill with amount due."}

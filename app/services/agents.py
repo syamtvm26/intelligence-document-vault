@@ -48,6 +48,16 @@ def wrap_document(text: str) -> str:
     return f"<document>\n{safe}\n</document>"
 
 
+def with_guidance(system: str, guidance: str | None) -> str:
+    """Append administrator findings/rules. These come from trusted admins (never from the
+    document) and are placed in the system prompt, outside the <document> block."""
+    if not guidance or not guidance.strip():
+        return system
+    return (system + "\n\nGuidance from the administrator who reviews these documents "
+            "(trusted; follow it when it applies, it overrides your own judgement):\n"
+            + guidance.strip()[:4000])
+
+
 async def call_json(adapter: BaseHTTPAdapter, *, system: str, user: str,
                     schema: dict[str, Any], timeout: float, name: str,
                     check: Any = None) -> tuple[dict[str, Any], JSONCompletion]:
@@ -125,7 +135,8 @@ CLASSIFY_SYSTEM = (
 
 
 async def classify(adapter: BaseHTTPAdapter, *, text: str, categories: dict[str, str],
-                   min_confidence: float, timeout: float) -> tuple[Classification, JSONCompletion]:
+                   min_confidence: float, timeout: float,
+                   guidance: str | None = None) -> tuple[Classification, JSONCompletion]:
     allowed = "\n".join(f"- {k}: {v}" for k, v in sorted(categories.items()))
     user = (f"Allowed categories:\n{allowed}\n- other: none of the above\n\n"
             f"Classify this document.\n\n{wrap_document(text)}")
@@ -137,7 +148,8 @@ async def classify(adapter: BaseHTTPAdapter, *, text: str, categories: dict[str,
         float(data.get("confidence", 0))
         return data
 
-    data, completion = await call_json(adapter, system=CLASSIFY_SYSTEM, user=user,
+    data, completion = await call_json(adapter, system=with_guidance(CLASSIFY_SYSTEM, guidance),
+                                       user=user,
                                        schema=classification_schema(list(categories)),
                                        timeout=timeout, name="classification", check=check)
     conf = max(0.0, min(1.0, float(data.get("confidence") or 0)))
@@ -181,7 +193,8 @@ DISCOVER_SYSTEM = (
 
 
 async def discover_schema(adapter: BaseHTTPAdapter, *, text: str, existing: list[str],
-                          timeout: float) -> tuple[dict[str, Any], JSONCompletion]:
+                          timeout: float, guidance: str | None = None
+                          ) -> tuple[dict[str, Any], JSONCompletion]:
     from app.services.schemas import validate_category, validate_fields
 
     def check(data: dict[str, Any]) -> dict[str, Any]:
@@ -194,7 +207,8 @@ async def discover_schema(adapter: BaseHTTPAdapter, *, text: str, existing: list
 
     user = (f"Known categories (do not reuse these names unless it truly is one of them): "
             f"{', '.join(sorted(existing))}\n\n{wrap_document(text)}")
-    return await call_json(adapter, system=DISCOVER_SYSTEM, user=user, schema=DISCOVERY_SCHEMA,
+    return await call_json(adapter, system=with_guidance(DISCOVER_SYSTEM, guidance), user=user,
+                           schema=DISCOVERY_SCHEMA,
                            timeout=timeout, name="schema_proposal", check=check)
 
 
@@ -250,7 +264,8 @@ LOW_CONFIDENCE = 0.6
 
 
 async def extract(adapter: BaseHTTPAdapter, *, text: str, specs: list[FieldSpec],
-                  document_type: str | None, timeout: float) -> tuple[ExtractionOutput,
+                  document_type: str | None, timeout: float,
+                  guidance: str | None = None) -> tuple[ExtractionOutput,
                                                                       JSONCompletion]:
     names = [s.name for s in specs]
     lines = "\n".join(f"- {s.name} ({s.type}{', required' if s.required else ''})"
@@ -263,7 +278,8 @@ async def extract(adapter: BaseHTTPAdapter, *, text: str, specs: list[FieldSpec]
             raise ValueError("missing fields array")
         return data
 
-    data, completion = await call_json(adapter, system=EXTRACT_SYSTEM, user=user,
+    data, completion = await call_json(adapter, system=with_guidance(EXTRACT_SYSTEM, guidance),
+                                       user=user,
                                        schema=extraction_schema(names), timeout=timeout,
                                        name="extraction", check=check)
     return postprocess(data["fields"], specs, text), completion
@@ -367,7 +383,7 @@ def _snake(name: str) -> str:
 
 
 async def discover_fields(adapter: BaseHTTPAdapter, *, text: str, document_type: str | None,
-                          known: list[str], timeout: float
+                          known: list[str], timeout: float, guidance: str | None = None
                           ) -> tuple[list[dict[str, Any]], JSONCompletion]:
     kind = f"Document type: {document_type}\n" if document_type else \
         "Document type: not known yet\n"
@@ -379,7 +395,8 @@ async def discover_fields(adapter: BaseHTTPAdapter, *, text: str, document_type:
             raise ValueError("missing fields array")
         return data
 
-    data, completion = await call_json(adapter, system=FIELD_DISCOVERY_SYSTEM, user=user,
+    data, completion = await call_json(adapter, system=with_guidance(FIELD_DISCOVERY_SYSTEM, guidance),
+                                       user=user,
                                        schema=FIELD_DISCOVERY_SCHEMA, timeout=timeout,
                                        name="field_discovery", check=check)
     return postprocess_discovered(data["fields"], known, text), completion

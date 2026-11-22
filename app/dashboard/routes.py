@@ -471,7 +471,115 @@ async def console_run(request: Request, state: StateDep, db: DbDep,
         "s": s, "project": project, "doc": payload, "texts": texts,
         "effective": effective, "stored": outcome.stored,
         "cls": payload.get("classification"), "ext": payload.get("extracted_data"),
-        "training": _training_view(outcome.training, payload.get("extracted_data"))})
+        "training": _training_view(outcome.training, payload.get("extracted_data")),
+        "findings": [], "revision": None})
+
+
+@router.post("/train/{document_id}/revise", response_class=HTMLResponse)
+async def train_revise(document_id: str, request: Request, state: StateDep, db: DbDep,
+                       s: AdminSession = Depends(dashboard_session)) -> HTMLResponse:
+    """Re-run the LLM stages of a training document with the admin's findings."""
+    from app.infrastructure.db.models import Document
+    from app.services.processing import DocumentService
+    from app.services.schemas import SchemaRegistry
+    from app.services.serializers import document_payload
+
+    await check_csrf(request, s)
+    form = await request.form()
+    feedback = " ".join(str(form.get("feedback") or "").split())[:2000]
+    doc = await db.get(Document, document_id)
+    if doc is None or doc.source != "console":
+        raise AppError("Training document not found", code="NOT_FOUND", status_code=404)
+    if len(feedback) < 5:
+        return _train_action_error(request, s, "Write your findings first (at least a few "
+                                               "words), then revise.")
+    before = (doc.classification or {}).get("suggested_category") or doc.document_type
+    try:
+        outcome = await state.processing().revise(document_id, feedback)
+    except AppError as exc:
+        return _train_action_error(request, s, exc.message)
+    await db.refresh(doc)
+    after = (outcome.classification or {}).get("suggested_category") or doc.document_type
+    proposed = ((outcome.extraction or {}).get("schema") or {}).get("category")
+    if after in (None, "other", "unknown") and proposed:
+        after = proposed            # the new type the LLM proposed for this document
+    reg = SchemaRegistry(db)
+    rows = await reg.list()
+    targets = []
+    for cat in dict.fromkeys(c for c in (after, before) if c and c not in ("other", "unknown")):
+        row = next((r for r in rows if r.category == cat and r.status == "approved"), None) \
+            or next((r for r in rows if r.category == cat and r.status == "proposed"), None)
+        if row:
+            targets.append({"id": row.id, "label": row.label, "category": row.category,
+                            "changed": cat != after})
+    ext_schema = ((outcome.extraction or {}).get("schema") or {})
+    if ext_schema.get("id") and ext_schema["id"] not in {t["id"] for t in targets}:
+        targets.insert(0, {"id": ext_schema["id"], "label": ext_schema.get("label"),
+                           "category": ext_schema.get("category"), "changed": False})
+    project = await ProjectRepository(db).get(doc.project_id)
+    svc = DocumentService(db, state.settings, state.keys, state.storage)
+    payload = await document_payload(svc, doc, outcome.extraction)
+    return render(request, "console_result.html", {
+        "s": s, "project": project, "doc": payload,
+        "texts": {n: t[:3000] for n, t in outcome.texts},
+        "effective": ProjectSettings.model_validate(doc.options or {}),
+        "stored": outcome.stored, "cls": payload.get("classification"),
+        "ext": payload.get("extracted_data"),
+        "training": _training_view(outcome.training, payload.get("extracted_data")),
+        "findings": (doc.validation or {}).get("findings", []),
+        "revision": {"feedback": feedback, "before": before, "after": after,
+                     "targets": targets}})
+
+
+@router.post("/train/{document_id}/save-rule")
+async def train_save_rule(document_id: str, request: Request, db: DbDep,
+                          s: AdminSession = Depends(dashboard_session)) -> Response:
+    from app.services.schemas import SchemaRegistry
+
+    await check_csrf(request, s)
+    form = await request.form()
+    ids = [str(x) for x in form.getlist("type_id")]
+    if not ids:
+        return _train_action_error(request, s, "Choose at least one document type")
+    reg = SchemaRegistry(db)
+    try:
+        rows = [await reg.add_rule(actor(request, s), sid, str(form.get("rule") or ""))
+                for sid in ids]
+        await db.commit()
+    except AppError as exc:
+        await db.rollback()
+        return _train_action_error(request, s, exc.message)
+    return back(f"/admin/types/{rows[0].id}",
+                "Rule saved for " + ", ".join(r.label for r in rows)
+                + ". Future documents will be classified and extracted with it.")
+
+
+@router.post("/types/{schema_id}/rules/{index}/delete")
+async def type_rule_delete(schema_id: str, index: int, request: Request, db: DbDep,
+                           s: AdminSession = Depends(dashboard_session)) -> Response:
+    from app.services.schemas import SchemaRegistry
+
+    await check_csrf(request, s)
+    row = await SchemaRegistry(db).remove_rule(actor(request, s), schema_id, index)
+    await db.commit()
+    return back(f"/admin/types/{row.id}", "Rule removed")
+
+
+@router.post("/types/{schema_id}/rules")
+async def type_rule_add(schema_id: str, request: Request, db: DbDep,
+                        s: AdminSession = Depends(dashboard_session)) -> Response:
+    from app.services.schemas import SchemaRegistry
+
+    await check_csrf(request, s)
+    form = await request.form()
+    try:
+        row = await SchemaRegistry(db).add_rule(actor(request, s), schema_id,
+                                                str(form.get("rule") or ""))
+        await db.commit()
+    except AppError as exc:
+        await db.rollback()
+        return _train_action_error(request, s, exc.message)
+    return back(f"/admin/types/{row.id}", "Rule added")
 
 
 def _training_view(training: dict[str, Any] | None,

@@ -379,6 +379,7 @@ class ExtractionSchemaOut(BaseModel):
     label: str
     description: str | None
     fields: list[SchemaFieldOut]
+    rules: list[str] = Field([], description="Admin findings given to the LLM for this type")
     status: str = Field(description="proposed, approved or inactive")
     source: str = Field(description="builtin, ai or admin")
     proposed_by_model: str | None

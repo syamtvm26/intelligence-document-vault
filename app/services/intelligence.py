@@ -77,8 +77,9 @@ class IntelligenceService:
 
     async def run(self, s: AsyncSession, doc: Document, opts: ProjectSettings,
                   pages: list[tuple[int, str]], stage: StageFn,
-                  train: bool = False) -> IntelligenceResult:
+                  train: bool = False, feedback: str | None = None) -> IntelligenceResult:
         out = IntelligenceResult()
+        feedback = (feedback or "").strip()[:2000] or None
         if not (opts.enable_classification or opts.enable_extraction):
             return out
         providers = LLMProviderService(s, self.settings, self.keys, transport=self.transport)
@@ -104,6 +105,9 @@ class IntelligenceService:
         registry = SchemaRegistry(s)
         await registry.ensure_builtins()
         approved = await registry.approved()
+        all_rules = await registry.rules_text()
+        general = _join(f"Reviewer findings for this document: {feedback}" if feedback else "",
+                        all_rules)
         full_text, truncated = agents.page_text(pages, self.settings.llm_max_input_chars)
         short_text, _ = agents.page_text(pages, self.settings.classification_input_chars)
 
@@ -115,7 +119,7 @@ class IntelligenceService:
                 cls, comp = await agents.classify(
                     adapter, text=short_text, timeout=timeout,
                     categories={k: (v.description or v.label) for k, v in approved.items()},
-                    min_confidence=opts.classification_min_confidence)
+                    min_confidence=opts.classification_min_confidence, guidance=general)
                 out.tokens += comp.total_tokens
                 out.classification = {"status": "completed", **cls.as_dict(), **meta,
                                       "tokens": comp.total_tokens}
@@ -147,7 +151,7 @@ class IntelligenceService:
                                     f"closest match '{schema.category}'")
             elif cls.suggested_category == "other":
                 schema = await self._discover(s, registry, adapter, doc, full_text, approved,
-                                              timeout, stage, out)
+                                              timeout, stage, out, general)
                 if schema is not None:
                     warnings.append(f"Uses AI-proposed schema '{schema.category}' "
                                     "(pending admin approval)")
@@ -174,14 +178,16 @@ class IntelligenceService:
                               "warnings": warnings, **meta}
             if train:
                 await self._train(s, adapter, doc, full_text, cls, None, {}, timeout, stage,
-                                  out)
+                                  out, feedback)
             return out
 
         t0 = time.perf_counter()
         try:
             result, comp = await agents.extract(
                 adapter, text=full_text, specs=specs, timeout=timeout,
-                document_type=schema.label if schema else None)
+                document_type=schema.label if schema else None,
+                guidance=_join(f"Reviewer findings for this document: {feedback}"
+                               if feedback else "", _type_rules(schema)))
         except LLMError as exc:
             stage("extraction", "failed", _ms(t0), error=exc.code)
             out.extraction = {"status": "failed", "error_code": exc.code,
@@ -212,12 +218,13 @@ class IntelligenceService:
             out.stored = True
         if train:
             await self._train(s, adapter, doc, full_text, cls, schema, result.fields, timeout,
-                              stage, out)
+                              stage, out, feedback)
         return out
 
     async def _train(self, s: AsyncSession, adapter, doc: Document, text: str, cls,
                      schema: ExtractionSchema | None, extracted: dict[str, dict[str, Any]],
-                     timeout: float, stage: StageFn, out: IntelligenceResult) -> None:
+                     timeout: float, stage: StageFn, out: IntelligenceResult,
+                     feedback: str | None = None) -> None:
         """Training mode (admin "Train document type"): list every field in the document with
         an LLM commonness estimate, record which fields this document had, and attach
         "seen in N of M training documents" counts."""
@@ -233,7 +240,8 @@ class IntelligenceService:
             "discovered": [], "seen": {}, "samples": 0}
         try:
             fields, comp = await agents.discover_fields(adapter, text=text, known=known,
-                                                        document_type=doc_type, timeout=timeout)
+                                                        document_type=doc_type, timeout=timeout,
+                                                        guidance=feedback)
         except Exception as exc:  # training extras must never hide the extraction result
             code = exc.code if isinstance(exc, LLMError) else "FIELD_DISCOVERY_ERROR"
             exc = exc if isinstance(exc, LLMError) else LLMError(code, "Field discovery failed")
@@ -250,6 +258,8 @@ class IntelligenceService:
                      if f.get("status") == "found"
                      and "evidence_not_found_in_document" not in f.get("warnings", [])] + \
                 [f["name"] for f in fields if f["supported"]]
+            await s.execute(delete(TrainingSample).where(
+                TrainingSample.document_id == doc.id))     # a revision replaces the sample
             s.add(TrainingSample(category=category, document_id=doc.id,
                                  fields=sorted(set(found))))
             await s.flush()
@@ -259,10 +269,12 @@ class IntelligenceService:
 
     async def _discover(self, s: AsyncSession, registry: SchemaRegistry, adapter, doc: Document,
                         text: str, approved: dict[str, ExtractionSchema], timeout: float,
-                        stage: StageFn, out: IntelligenceResult) -> ExtractionSchema | None:
+                        stage: StageFn, out: IntelligenceResult,
+                        guidance: str | None = None) -> ExtractionSchema | None:
         t0 = time.perf_counter()
         try:
             data, comp = await agents.discover_schema(adapter, text=text, timeout=timeout,
+                                                      guidance=guidance,
                                                       existing=list(approved))
         except LLMError as exc:
             stage("schema_discovery", "failed", _ms(t0), error=exc.code)
@@ -318,3 +330,14 @@ async def training_stats(s: AsyncSession, category: str) -> tuple[int, dict[str,
         for name in fields or []:
             seen[name] = seen.get(name, 0) + 1
     return len(rows), seen
+
+
+def _join(*parts: str | None) -> str | None:
+    text = "\n".join(p for p in parts if p)
+    return text or None
+
+
+def _type_rules(schema: ExtractionSchema | None) -> str | None:
+    if schema is None or not schema.rules:
+        return None
+    return f"Rules for {schema.label}:\n" + "\n".join(f"- {r}" for r in schema.rules)

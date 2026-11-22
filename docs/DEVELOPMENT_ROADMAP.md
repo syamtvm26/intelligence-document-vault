@@ -47,7 +47,9 @@
 - Test console renamed **Train document type**; Schemas renamed **Document types** in the UI.
 - Field discovery with an LLM commonness estimate plus real "seen in N of M" counts from
   training runs; add selected fields to a type or create a new type from a sample document.
-- 194 tests passing on SQLite and PostgreSQL.
+- Findings: revise a training result with plain-language notes, then save them as rules on
+  document types (used in every later classification/extraction). Migration 0005.
+- 198 tests passing on SQLite and PostgreSQL.
 
 ## Open decisions
 

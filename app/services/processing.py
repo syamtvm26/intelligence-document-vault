@@ -45,6 +45,7 @@ class PipelineOutcome:
     classification: dict[str, Any] | None = None
     extraction: dict[str, Any] | None = None
     training: dict[str, Any] | None = None
+    texts: list[tuple[int, str]] = field(default_factory=list)
 
 
 def parse_extract_fields(raw: str | None) -> list[str]:
@@ -303,18 +304,20 @@ class ProcessingService:
                     error=None if result.is_readable else result.code.value,
                     ocr_pages=ocr_pages, readability=result.readability.value)
 
-        if opts.store_text and result.is_readable:
+        # Training runs keep the text (always encrypted) so findings can revise the result.
+        if (opts.store_text or train) and result.is_readable:
             key = f"projects/{doc.project_id}/documents/{doc.id}/text.json"
             payload = json.dumps([{"page": p.page_no, "text": p.text} for p in result.pages])
             blob = payload.encode()
-            if opts.encrypt_at_rest:
+            if opts.encrypt_at_rest or not opts.store_text:
                 blob = self.keys.encrypt_bytes(blob, context=f"text:{doc.id}")
             await self.storage.put(key, blob, "application/json")
             doc.text_storage_key = key
 
         tokens = 0
         if result.is_readable:
-            tokens = await self._intelligence(s, doc, opts, result, outcome, train)
+            pages = [(p.page_no, p.text) for p in result.pages if p.text]
+            tokens = await self._intelligence(s, doc, opts, pages, outcome, train)
         else:
             for name, enabled in (("classification", opts.enable_classification),
                                   ("extraction", opts.enable_extraction)):
@@ -329,17 +332,17 @@ class ProcessingService:
             usage.llm_tokens += tokens
 
     async def _intelligence(self, s: AsyncSession, doc: Document, opts: ProjectSettings,
-                            result: ReadabilityResult, outcome: PipelineOutcome,
-                            train: bool = False) -> int:
+                            pages: list[tuple[int, str]], outcome: PipelineOutcome,
+                            train: bool = False, feedback: str | None = None,
+                            prefix: str = "") -> int:
         from app.services.intelligence import IntelligenceService
 
         def stage(name: str, status: str, ms: int, error: str | None = None, **details: Any):
-            self._stage(s, doc, outcome, name, status, ms, error=error, **details)
+            self._stage(s, doc, outcome, prefix + name, status, ms, error=error, **details)
 
-        pages = [(p.page_no, p.text) for p in result.pages if p.text]
         try:
             intel = await IntelligenceService(self.settings, self.keys, self.llm_transport).run(
-                s, doc, opts, pages, stage, train=train)
+                s, doc, opts, pages, stage, train=train, feedback=feedback)
         except Exception:   # never lose the validation/OCR result because of an LLM-stage bug
             log.exception("intelligence stage failed",
                           extra={"extra_fields": {"document": doc.id}})
@@ -355,6 +358,45 @@ class ProcessingService:
             doc.validation = {**doc.validation, "extraction": {**summary,
                                                                "stored": intel.stored}}
         return intel.tokens
+
+    async def load_text(self, doc: Document) -> list[tuple[int, str]]:
+        if not doc.text_storage_key:
+            return []
+        blob = await self.storage.get(doc.text_storage_key)
+        opts = doc.options or {}
+        if opts.get("encrypt_at_rest", True) or not opts.get("store_text"):
+            blob = self.keys.decrypt_bytes(blob, context=f"text:{doc.id}")
+        return [(int(p["page"]), p["text"]) for p in json.loads(blob) if p.get("text")]
+
+    async def revise(self, document_id: str, feedback: str) -> PipelineOutcome:
+        """Re-run classification, extraction and field discovery for a training document,
+        with the administrator's findings as extra guidance."""
+        async with self.sm() as s:
+            doc = await s.get(Document, document_id)
+            if doc is None:
+                raise NotFound("Document not found")
+            pages = await self.load_text(doc)
+            if not pages:
+                raise AppError("The text of this document was not kept, so it cannot be "
+                               "revised. Upload it again.", code="TEXT_NOT_AVAILABLE",
+                               status_code=409)
+            outcome = PipelineOutcome(document=doc)
+            opts = ProjectSettings.model_validate(doc.options or {})
+            tokens = await self._intelligence(s, doc, opts, pages, outcome, train=True,
+                                              feedback=feedback, prefix="revise_")
+            doc.validation = {**doc.validation, "findings": [
+                *(doc.validation or {}).get("findings", []), feedback.strip()[:2000]]}
+            period = time.strftime("%Y-%m", time.gmtime())
+            usage = await s.scalar(select(UsageCounter).where(
+                UsageCounter.project_id == doc.project_id, UsageCounter.period == period))
+            if usage is not None:
+                usage.llm_tokens += tokens
+            await s.commit()
+            await s.refresh(doc)
+            outcome.stored = {"original": bool(doc.original_storage_key),
+                              "text": bool(doc.text_storage_key), "metadata": True}
+            outcome.texts = pages
+            return outcome
 
     async def _cleanup(self, doc: Document, outcome: PipelineOutcome) -> None:
         """Delete the temporary original unless the project stores originals."""

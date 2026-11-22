@@ -122,3 +122,20 @@ and review flags make visible. It cannot add fields, categories, tools or action
 
 In the dashboard, schemas are called **Document types** (`/admin/types`); the API keeps the
 `/api/v1/admin/schemas` paths.
+
+### Findings and rules
+
+- After a training run, **Your findings** takes a note in plain words (for example "There is no
+  policy number, so this is an insurance quote, not an insurance policy"). **Revise** re-runs
+  classification, schema proposal, extraction and field discovery on the kept text with the note
+  in the system prompt (stages are recorded as `revise_*`). The page shows whether the type
+  changed.
+- **Confirm and save rule** stores the (editable) finding on the revised type and the previous
+  type. Rules are admin-written guidance: all rules of active and proposed types go into every
+  classification prompt, and a type's rules go into its extraction prompt. They carry over to new
+  versions and from an AI proposal to the type created from it. Rules are listed, added and
+  removed on the document type page (max 30 per type, 500 characters each).
+- Findings and rules come from admins and are placed in the system prompt; document text stays in
+  the user turn inside `<document>`, so a document cannot inject "rules".
+- Training runs keep the extracted page text encrypted (even when `store_text` is off) so a
+  revision does not need the PDF again. API uploads are unaffected.
