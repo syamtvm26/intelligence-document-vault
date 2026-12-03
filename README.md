@@ -305,6 +305,8 @@ The full reference, with request and response examples and an HMAC client snippe
 | Analytics | Volumes, success rates, readability, document types, monthly usage per project |
 | Operations | Audit log (filter and CSV export), system status, admin users and roles |
 
+![Training a new document type from a sample PDF: pick the fields to keep and save the type](docs/screenshots/train-document-type.png)
+
 ![Analytics page](docs/screenshots/analytics.png)
 
 ## Testing
